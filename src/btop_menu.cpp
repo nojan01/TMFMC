@@ -1143,7 +1143,7 @@ namespace Menu {
 		if (redraw) {
 			vector<string> cont_vec = gpu_unavailable ? vector<string>{
 				"Keine GPU-Messwerte verfügbar.",
-				"Intel: ggf. btop mit sudo starten."
+				"Intel: ggf. TMFMC mit sudo starten."
 			} : vector<string>{
 				Fx::b + Theme::g("used")[100] + "Error:" + Theme::c("main_fg") + Fx::ub,
 				"Terminal size too small to" + Fx::reset,

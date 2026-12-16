@@ -95,7 +95,7 @@ namespace Global {
 		{"#12aabd", "  █    █   █  █      █   █   ████"},
 		{"#12aabd", "                                 "},
 	};
-	const string Version = "1.0.7";
+	const string Version = "1.0.8";
 
 	int coreCount;
 	string overlay;
