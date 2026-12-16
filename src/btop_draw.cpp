@@ -1108,11 +1108,14 @@ namespace Gpu {
 		int height = gpu_b_height_offsets[shown_panels[index]] + 4;
 		out.reserve(width * height);
 
+		// graph_up_height is shared by all GPU panels; set it for this panel on every draw,
+		// otherwise a taller gpu0 draws its lower graph at the height of the last panel.
+		graph_up_height = single_graph ? b_height_vec[index] : (b_height_vec[index] + 1) / 2;
+
 		//* Redraw elements not needed to be updated every cycle
 		if (redraw[index]) {
 			out += box[index];
 
-			graph_up_height = single_graph ? b_height_vec[index] : (b_height_vec[index] + 1) / 2;
 			int graph_low_height = single_graph ? 0 : b_height_vec[index] - graph_up_height;
 
 			if (gpu.supported_functions.gpu_utilization) {

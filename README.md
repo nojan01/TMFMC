@@ -6,6 +6,7 @@ Terminal monitor for many-core and multi-GPU servers. Based on
 - CPU-only view allocates more width to the CPU columns. On Linux, press `Shift+T` to switch between logical threads and physical cores. Use `v` / `V` to page through the active view. Physical core load is averaged across active sibling threads.
 - GPU-only view shows up to four detailed GPU panels per page, depending on terminal height. Use `y` / `Y` to change pages.
 - Press `5` or click `5 gpu` to toggle the GPU view. GPU detection depends on the driver and available metrics.
+- GPU panels of different heights (the first panel takes spare terminal rows) now draw the mirrored GPU graph at their own height; no stale rows remain at the bottom of gpu0.
 - Open **License** from the main menu for attribution and licensing information.
 
 Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.6-1_amd64.deb` and launch with `tmfmc`.
