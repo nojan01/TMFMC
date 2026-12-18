@@ -1,11 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+version=1.0.10-1
+binary=${1:-bin/btop}
+if [[ $# == 0 && ! -x "$binary" && -x build/btop ]]; then
+    binary=build/btop
+fi
+if [[ $# -gt 1 || ! -x "$binary" || ! -f "$binary" ]]; then
+    echo "Build TMFMC first, then run $0 [path/to/btop]" >&2
+    exit 1
+fi
+deb="tmfmc_${version}_amd64.deb"
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 doc="$stage/usr/share/doc/tmfmc"
 themes="$stage/usr/share/tmfmc/themes"
-install -Dm755 bin/btop "$stage/usr/bin/tmfmc"
+install -Dm755 "$binary" "$stage/usr/bin/tmfmc"
+reported=$("$stage/usr/bin/tmfmc" -V | sed -E 's/\x1b\[[0-9;]*m//g; s/\+.*$//')
+if [[ "$reported" != "TMFMC version: ${version%-*}" ]]; then
+    echo "Expected TMFMC ${version%-*} in $binary, got $reported. Rebuild before packaging." >&2
+    exit 1
+fi
 install -d "$stage/usr/share/tmfmc/collector/vendor/gputaskman"
 install -m644 collector/*.py collector/*.md collector/requirements.txt "$stage/usr/share/tmfmc/collector/"
 install -m644 collector/vendor/gputaskman/*.py "$stage/usr/share/tmfmc/collector/vendor/gputaskman/"
@@ -20,9 +35,9 @@ install -Dm644 packaging/freemono/copyright "$doc/FreeMono-copyright"
 install -Dm644 packaging/freemono/source.txt "$doc/FreeMono-source.txt"
 install -Dm644 packaging/tmfmc.desktop "$stage/usr/share/applications/tmfmc.desktop"
 install -Dm644 packaging/tmfmc.png "$stage/usr/share/icons/hicolor/48x48/apps/tmfmc.png"
-cat > "$stage/DEBIAN/control" <<'CONTROL'
+cat > "$stage/DEBIAN/control" <<CONTROL
 Package: tmfmc
-Version: 1.0.9-1
+Version: $version
 Section: utils
 Priority: optional
 Architecture: amd64
@@ -33,5 +48,5 @@ Description: Terminal monitor for many-core and multi-GPU servers
  Displays CPU cores, GPU telemetry, memory, storage, network and processes.
 CONTROL
 mkdir -p dist
-dpkg-deb --root-owner-group --build "$stage" dist/tmfmc_1.0.9-1_amd64.deb
-(cd dist && sha256sum tmfmc_1.0.9-1_amd64.deb > SHA256SUMS)
+dpkg-deb --root-owner-group --build "$stage" "dist/$deb"
+(cd dist && sha256sum "$deb" > SHA256SUMS)

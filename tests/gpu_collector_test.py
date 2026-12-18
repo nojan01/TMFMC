@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 spec = importlib.util.spec_from_file_location(
     "gpu_collector", Path(__file__).resolve().parents[1] / "collector/gpu_collector.py")
@@ -16,6 +16,69 @@ spec.loader.exec_module(collector)
 
 
 class AdapterTests(unittest.TestCase):
+    def test_partial_utf8_in_process_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "42").mkdir()
+            (root / "42/comm").write_bytes(b"worker\xc3\n")
+            self.assertEqual(collector.clean(collector.process_name(42, root)), "worker ")
+            self.assertEqual(collector.process_name(43, root), "exited")
+
+    def test_unavailable_memory_with_known_capacity_keeps_percent(self):
+        device = collector.DeviceTelemetry(index=0, mem_total=100, mem_used=None)
+        metrics = {row[0]: row[1:] for row in collector.readings(device, {"vram"})}
+        self.assertEqual(metrics["vram"], ("?", "permission", "%"))
+
+    def test_handle_denied_preserves_pci_inventory_and_healthy_peer(self):
+        import gputaskman.linux as linux
+
+        class NoPermission(Exception):
+            value = 4
+
+        def handle(index):
+            if index == 0:
+                raise NoPermission("restricted")
+            return "good"
+
+        api = MagicMock()
+        api.nvmlDeviceGetCount.return_value = 2
+        api.nvmlDeviceGetHandleByIndex.side_effect = handle
+        api.nvmlDeviceGetPciInfo.return_value = SimpleNamespace(busId="00000000:02:00.0")
+        api.nvmlSystemGetCudaDriverVersion_v2.return_value = 12010
+
+        addresses = {"0000:01:00.0", "0000:02:00.0"}
+        peer = collector.DeviceTelemetry(index=1, name="GPU 2", pci_bus="0000:02:00.0", util_gpu=42)
+        with patch.object(collector.nvml, "N", api), patch.object(linux, "N", None), \
+                patch.object(linux, "is_wsl", return_value=False), \
+                patch.object(collector.drm, "cards", return_value=[]), \
+                patch.object(collector, "gpu_pci_inventory", return_value=(addresses, [], "")):
+            sampler = collector.Sampler()
+            with patch.object(sampler.counters, "sample", return_value=({}, {})), \
+                    patch.object(sampler.nvidia, "one", return_value=(peer, set())):
+                records = {record[0]: record for record in sampler.sample()}
+            self.assertEqual(set(records), addresses)
+            self.assertEqual(records["0000:01:00.0"][2], "PCI")
+            self.assertEqual(records["0000:02:00.0"][4][0][1], "42")
+            self.assertIn("permission denied", sampler.status)
+            self.assertIn("NoPermission: restricted", sampler.status)
+            api.nvmlDeviceGetHandleByIndex.side_effect = None
+            sampler.nvidia.refresh()
+            self.assertEqual(sampler.nvidia.handle_errors, {})
+            sampler.close()
+
+    def test_wsl_does_not_import_optional_amd_backend(self):
+        import gputaskman.linux as linux
+        with patch.object(linux, "is_wsl", return_value=True), patch.object(linux, "N", None), \
+                patch.object(collector.nvml, "N", None), patch.object(linux, "_amdsmi_adapters") as amd, \
+                patch.object(collector.drm, "cards") as cards, \
+                patch.object(collector, "gpu_pci_inventory", return_value=(set(), [], "")):
+            sampler = collector.Sampler()
+            self.assertEqual(sampler.sample(), [])
+            self.assertIn("WSL", sampler.status)
+            amd.assert_not_called()
+            cards.assert_not_called()
+            sampler.close()
+
     def test_unknown_zero_and_permission_are_distinct(self):
         device = collector.DeviceTelemetry(index=0, util_gpu=0, temp=None, power_w=None)
         metrics = {row[0]: row[1:] for row in collector.readings(device, {"power_w"})}
@@ -68,7 +131,7 @@ class AdapterTests(unittest.TestCase):
             return SimpleNamespace(busId=b"00000000:02:00.0")
 
         sampler.nvidia._read = read
-        sampler.counters = SimpleNamespace(drm=None, _devices=[])
+        sampler.counters = SimpleNamespace(wsl=False, drm=None, _devices=[])
         sampler.found = []
         with patch.object(collector.drm, "cards", return_value=[card]), \
                 patch.object(collector.nvml, "N", SimpleNamespace(nvmlDeviceGetPciInfo=object())):
@@ -87,7 +150,7 @@ class AdapterTests(unittest.TestCase):
                  for i in (1, 2)]
         sampler = collector.Sampler.__new__(collector.Sampler)
         sampler.nvidia = SimpleNamespace(refresh=lambda: None, ok=False)
-        sampler.counters = SimpleNamespace(drm=None, _devices=[])
+        sampler.counters = SimpleNamespace(wsl=False, drm=None, _devices=[])
         sampler.found = []
         with patch.object(collector.drm, "cards", return_value=cards), \
                 patch.object(collector.drm, "_intel_pmu_path", return_value="/sys/shared"), \
@@ -138,11 +201,11 @@ class AdapterTests(unittest.TestCase):
             device("intel", "0x8086", "0x030000")
             (root / "intel" / "driver").symlink_to("/drivers/i915")
             device("nvidia-audio", "0x10de", "0x040300")
-            self.assertEqual(collector.gpu_pci_inventory(root), (False, [], ""))
+            self.assertEqual(collector.gpu_pci_inventory(root), (set(), [], ""))
             self.assertEqual(collector.nvidia_status(False, "Driver Not Loaded", True), "")
             self.assertEqual(collector.nvidia_status(False, "", False), "")
             device("0000:01:00.0", "0x10de", "0x030200")
-            self.assertEqual(collector.gpu_pci_inventory(root), (True, [("0000:01:00.0", 0x10de)], ""))
+            self.assertEqual(collector.gpu_pci_inventory(root), ({"0000:01:00.0"}, [("0000:01:00.0", 0x10de)], ""))
             self.assertEqual(collector.nvidia_status(True, "Driver Not Loaded", True), "Driver Not Loaded")
             self.assertIn("pynvml", collector.nvidia_status(True, "", False))
             self.assertEqual(collector.nvidia_status(True, "", True), "")
@@ -154,7 +217,7 @@ class AdapterTests(unittest.TestCase):
             path.mkdir()
             (path / "vendor").write_text("0x10de")
             (path / "class").write_text("0x120000")
-            self.assertEqual(collector.gpu_pci_inventory(root), (True, [("accelerator", 0x10de)], ""))
+            self.assertEqual(collector.gpu_pci_inventory(root), ({"accelerator"}, [("accelerator", 0x10de)], ""))
             (path / "class").unlink()
             present, unbound, status = collector.gpu_pci_inventory(root)
             self.assertFalse(present)
@@ -165,16 +228,16 @@ class AdapterTests(unittest.TestCase):
     def test_sampler_only_reports_nvidia_init_error_with_detected_gpu(self):
         sampler = collector.Sampler.__new__(collector.Sampler)
         sampler.next_discovery = float("inf")
-        sampler.nvidia = SimpleNamespace(handles=[], init_error="Driver Not Loaded")
-        sampler.nvidia_present = False
+        sampler.nvidia = SimpleNamespace(handles=[], handle_errors={}, init_error="Driver Not Loaded")
+        sampler.nvidia_pci = set()
         sampler.unbound_gpus = []
         sampler.inventory_status = ""
         sampler.found = []
-        sampler.counters = SimpleNamespace(sample=lambda: ({}, {}))
+        sampler.counters = SimpleNamespace(wsl=False, sample=lambda: ({}, {}))
         with patch.object(collector.nvml, "N", object()):
             sampler.sample()
             self.assertEqual(sampler.status, "")
-            sampler.nvidia_present = True
+            sampler.nvidia_pci = {"0000:01:00.0"}
             sampler.sample()
             self.assertIn("Driver Not Loaded", sampler.status)
         with patch.object(collector.nvml, "N", None):
@@ -190,13 +253,13 @@ class AdapterTests(unittest.TestCase):
         host = SimpleNamespace(attributed=True, dedicated=1048576, available={"dedicated"})
         sampler = collector.Sampler.__new__(collector.Sampler)
         sampler.next_discovery = float("inf")
-        sampler.nvidia = SimpleNamespace(handles=[], init_error="")
-        sampler.nvidia_present = False
+        sampler.nvidia = SimpleNamespace(handles=[], handle_errors={}, init_error="")
+        sampler.nvidia_pci = set()
         sampler.unbound_gpus = []
         sampler.inventory_status = ""
         sampler.found = cards
         sampler.counters = SimpleNamespace(
-            sample=lambda: ({key: {1234: proxy}}, {}),
+            wsl=False, sample=lambda: ({key: {1234: proxy}}, {}),
             process_status={}, drm=SimpleNamespace(status=""),
             host_procs={key: {5678: host}})
         good = collector.DeviceTelemetry(index=1, name="GPU 2", util_gpu=0)
@@ -212,12 +275,12 @@ class AdapterTests(unittest.TestCase):
     def test_unbound_gpus_are_individually_visible_without_inventing_permission_errors(self):
         sampler = collector.Sampler.__new__(collector.Sampler)
         sampler.next_discovery = float("inf")
-        sampler.nvidia = SimpleNamespace(handles=[], init_error="")
-        sampler.nvidia_present = True
+        sampler.nvidia = SimpleNamespace(handles=[], handle_errors={}, init_error="")
+        sampler.nvidia_pci = {"0000:01:00.0"}
         sampler.inventory_status = ""
         sampler.unbound_gpus = [("0000:01:00.0", 0x10de), ("0000:02:00.0", 0x1002)]
         sampler.found = []
-        sampler.counters = SimpleNamespace(sample=lambda: ({}, {}))
+        sampler.counters = SimpleNamespace(wsl=False, sample=lambda: ({}, {}))
         with patch.object(collector.nvml, "N", None):
             records = sampler.sample()
         self.assertEqual([record[0] for record in records], ["0000:01:00.0", "0000:02:00.0"])

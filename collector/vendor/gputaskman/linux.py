@@ -281,7 +281,7 @@ def _engine_unavailable_reason(error: Exception) -> str:
 class LinuxCounters:
     """Same interface as pdh.GpuCounters: sample() -> ({adapter key: {pid: ProcGpu}}, {adapter key: AdapterGpu})."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, enable_wsl_amd: bool = True) -> None:
         self.wsl = is_wsl()
         self.ok = False
         self._devices: list[tuple[int, object]] = []
@@ -304,7 +304,8 @@ class LinuxCounters:
             self.drm = drm if drm.ok else None
         # A Collector attaches an Ascend provider only when an Ascend chip is selected.
         self.ascend = None
-        self._wsl_keys = [a.luid for a in _amdsmi_adapters()] if self.wsl else []
+        # TMFMC ships the NVML and native DRM backends without optional AMD SMI.
+        self._wsl_keys = [a.luid for a in _amdsmi_adapters()] if self.wsl and enable_wsl_amd else []
         self._nvml_ok = False
         if N is None:
             self.ok = bool(self._wsl_keys)

@@ -64,6 +64,8 @@ class Nvml:
 
     def refresh(self) -> None:
         """Reacquire handles without sampling telemetry or restarting a healthy NVML session."""
+        # TMFMC: keep discovery diagnostics separate from per-sensor errors.
+        self.handle_errors: dict[int, tuple[int | None, str]] = {}
         if N is None or _unsafe:
             return
         if self.needs_reset:
@@ -89,6 +91,7 @@ class Nvml:
                 try:
                     handles.append((i, N.nvmlDeviceGetHandleByIndex(i)))
                 except Exception as error:
+                    self.handle_errors[i] = (getattr(error, "value", None), f"{type(error).__name__}: {error}")
                     reset_needed |= getattr(error, "value", None) in _RESET_ERRORS
                     continue  # one unavailable device must not hide its surviving peers
             self.handles = handles

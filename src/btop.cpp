@@ -96,7 +96,7 @@ namespace Global {
 		{"#12aabd", "  █    █   █  █      █   █   ████"},
 		{"#12aabd", "                                 "},
 	};
-	const string Version = "1.0.9";
+	const string Version = "1.0.10";
 
 	int coreCount;
 	string overlay;
@@ -509,6 +509,15 @@ namespace Runner {
 
 			//* Run collection and draw functions for all boxes
 			try {
+				if (redraw and not GpuDetail::active) {
+					Input::mouse_mappings.clear();
+					Input::mouse_mappings["gpu_detail:"] =
+						{Term::height + 1, int(Draw::shortcut_footer.find("g/G detail")) + 1, 1, 10};
+#if defined(GPU_SUPPORT)
+					Input::mouse_mappings["5"] =
+						{Term::height + 1, int(Draw::shortcut_footer.find("5 gpu")) + 1, 1, 5};
+#endif
+				}
 				if (GpuDetail::active) {
 					if (not pause_output) output += GpuDetail::draw();
 				} else {
@@ -746,6 +755,7 @@ namespace Runner {
 					? output
 					: (output.empty() ? "" : Fx::ub + Theme::c("inactive_fg") + Fx::uncolor(output)) + conf.overlay)
 				<< (term_sync ? Term::sync_end : "") << flush;
+			if (not pause_output) Input::displayed_mouse.publish(Input::mouse_mappings);
 		}
 		//* ----------------------------------------------- THREAD LOOP -----------------------------------------------
 		return {};
@@ -1126,7 +1136,12 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 	if (cli.updates.has_value()) {
 		Config::set("update_ms", static_cast<int>(cli.updates.value()));
 	}
-	uint64_t update_ms = Config::getI("update_ms");
+	// The detail collector samples once per second, independently of the dashboard.
+	const auto refresh_interval = []() -> uint64_t {
+		const int configured = Config::getI("update_ms");
+		return GpuDetail::active ? std::min(configured, 1000) : configured;
+	};
+	uint64_t update_ms = refresh_interval();
 	auto future_time = time_ms();
 
 	try {
@@ -1168,14 +1183,14 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 			}
 
 			//? Update clock if needed
-			if (Draw::update_clock() and not Menu::active) {
+			if (not GpuDetail::active and Draw::update_clock() and not Menu::active) {
 				Runner::run("clock");
 			}
 
 			//? Start secondary collect & draw thread at the interval set by <update_ms> config value
 			if (time_ms() >= future_time and not Global::resized) {
 				Runner::run("all");
-				update_ms = Config::getI("update_ms");
+				update_ms = refresh_interval();
 				future_time = time_ms() + update_ms;
 			}
 
@@ -1183,8 +1198,8 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 			for (auto current_time = time_ms(); current_time < future_time; current_time = time_ms()) {
 
 				//? Check for external clock changes and for changes to the update timer
-				if (std::cmp_not_equal(update_ms, Config::getI("update_ms"))) {
-					update_ms = Config::getI("update_ms");
+				if (const auto next_interval = refresh_interval(); update_ms != next_interval) {
+					update_ms = next_interval;
 					future_time = time_ms() + update_ms;
 				}
 				else if (future_time - current_time > update_ms) {
