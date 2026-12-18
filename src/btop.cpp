@@ -96,7 +96,7 @@ namespace Global {
 		{"#12aabd", "  █    █   █  █      █   █   ████"},
 		{"#12aabd", "                                 "},
 	};
-	const string Version = "1.0.10";
+	const string Version = "1.0.11";
 
 	int coreCount;
 	string overlay;
@@ -519,7 +519,7 @@ namespace Runner {
 #endif
 				}
 				if (GpuDetail::active) {
-					if (not pause_output) output += GpuDetail::draw();
+					if (not pause_output) output += GpuDetail::draw(redraw);
 				} else {
 #if defined(GPU_SUPPORT)
 				//? GPU data collection
@@ -674,7 +674,7 @@ namespace Runner {
 
 			if (not pause_output and not GpuDetail::active) output += conf.clock;
 			if (not conf.overlay.empty() and not conf.background_update) pause_output = true;
-			if (output.empty() and not pause_output) {
+			if (output.empty() and not pause_output and not GpuDetail::active) {
 				if (empty_bg.empty()) {
 					const int x = Term::width / 2 - 10, y = Term::height / 2 - 10;
 					output += Term::clear;

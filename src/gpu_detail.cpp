@@ -24,6 +24,22 @@ extern char** environ;
 namespace GpuDetail {
 bool active = false;
 static Decoder decoder;
+
+// Detail text and Braille glyphs occupy one column each. Keep the column
+// count separate from the byte length of UTF-8 and ANSI color sequences.
+struct ScreenRow {
+	std::string text;
+	int columns = 0;
+
+	void append(int col, const std::string& styled, int cells) {
+		if (col > columns + 1) text.append(col - columns - 1, ' ');
+		text += styled;
+		columns = col - 1 + cells;
+	}
+};
+static std::vector<ScreenRow> previous_rows;
+static int previous_width = 0;
+
 static std::string selected, buffer, error;
 static int page = 0, mode = 0;
 static auto last_sample = std::chrono::steady_clock::now();
@@ -108,6 +124,7 @@ static void start() {
 
 void open(const std::string& id) {
 	shutdown();
+	previous_rows.clear();
 	active = true; selected = id; mode = page = 0;
 	start();
 }
@@ -176,20 +193,40 @@ static void poll() {
 #endif
 }
 
-std::string draw() {
+std::string draw(bool redraw) {
 	using namespace Tools;
 	poll();
 	Input::mouse_mappings.clear();
 	const int width = Term::width, height = Term::height;
-	if (width < 20 or height < 12)
-		return Term::clear + Mv::to(1, 1) + "Enlarge terminal. Esc Back.";
-	std::string out = Term::clear;
+	std::vector<ScreenRow> rows(std::max(0, height));
+	auto finish = [&]() {
+		// Erasing the entire screen before each sample makes xterm flash.
+		// Repaint changed rows in place and erase any obsolete tails.
+		const bool full = redraw or width != previous_width or rows.size() != previous_rows.size();
+		std::string out = full ? Term::clear : "";
+		for (size_t i = 0; i < rows.size(); ++i) {
+			const auto& row = rows[i];
+			if (full ? row.text.empty() : row.text == previous_rows[i].text) continue;
+			out += Mv::to(int(i) + 1, 1) + row.text;
+			if (not full and previous_rows[i].columns > row.columns)
+				out += Fx::e + "K"; // Also remove glyph overhang at the former right edge.
+		}
+		previous_rows = std::move(rows);
+		previous_width = width;
+		if (not out.empty()) out += Fx::reset;
+		return out;
+	};
 	auto line = [&](int row, int col, const std::string& text, const std::string& color = "main_fg", int limit = -1) {
 		if (row < 1 or row > height or col < 1 or col > width) return;
 		int available = width - col + 1;
 		if (limit >= 0) available = std::min(available, limit);
-		out += Mv::to(row, col) + Theme::c(color) + uresize(text, size_t(available));
+		auto clipped = uresize(text, size_t(available));
+		rows[row - 1].append(col, Theme::c(color) + clipped, int(ulen(clipped)));
 	};
+	if (width < 20 or height < 12) {
+		line(1, 1, "Enlarge terminal. Esc Back.");
+		return finish();
+	}
 	auto status_page = [&](const std::string& status) {
 		auto lines = wrap_text(status, size_t(width - 2));
 		const int per_page = height - 10;
@@ -204,19 +241,19 @@ std::string draw() {
 	if (not error.empty()) {
 		line(4, 2, error, "title");
 		line(6, 2, "Press r to retry. Check the error above. No automatic sudo.");
-		return out + Fx::reset;
+		return finish();
 	}
 	const auto age = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - last_sample).count();
 	if (age > 5) {
 		line(4, 2, "Collector is not responding. Old readings are hidden; press r to retry.", "title");
-		return out + Fx::reset;
+		return finish();
 	}
 	if (decoder.devices.empty()) {
 		line(4, 2, decoder.has_frame ? "Keine GPU fuer Messwerte erkannt." : "Reading GPU inventory...", "title");
 		if (decoder.has_frame)
 			line(6, 2, "Keine GPU vorhanden oder GPU / Treiber nicht unterstuetzt.");
 		status_page(decoder.status);
-		return out + Fx::reset;
+		return finish();
 	}
 	if (selected.empty()) selected = decoder.devices.begin()->first;
 	auto it = decoder.devices.find(selected);
@@ -225,7 +262,7 @@ std::string draw() {
 			? "PCI address unavailable. Press Tab to select a detected GPU."
 			: "Selected GPU is not detected by the collector. Tab selects a detected GPU.", "title");
 		status_page(decoder.status);
-		return out + Fx::reset;
+		return finish();
 	}
 	const auto& device = it->second;
 	line(4, 2, device.name + "  [" + device.id + "]  " + (device.present ? device.source : "OFFLINE"), "title");
@@ -267,14 +304,14 @@ std::string draw() {
 	line(height, 2, "Esc Back | Tab Next GPU | Braille history: 1 sample/s, up to 300 samples", "inactive_fg");
 	if (not device.present) {
 		line(section_row + 1, 2, "GPU disconnected. History is retained; no current readings.", "title");
-		return out + Fx::reset;
+		return finish();
 	}
 	if (mode == 0) {
 		const int graph_width = std::min(width - 15, 1000);
 		auto layout = chart_layout(height - 1 - section_row, int(metric_keys.size()), page);
 		if (layout.per_page == 0) {
 			line(section_row, 2, "Enlarge terminal for charts.", "title");
-			return out + Fx::reset;
+			return finish();
 		}
 		page = layout.page;
 		const bool client_memory = device.info.contains("memory_note")
@@ -311,10 +348,9 @@ std::string draw() {
 			line(row + graph_height + 2, graph_col - 1, "┼" + std::string(graph_width, '-') + "┤", "inactive_fg");
 			auto graph = braille(metric.history, graph_width, graph_height, maximum);
 			for (int y = 0; y < graph_height; ++y) {
-				std::string plot = Mv::to(row + 2 + y, graph_col);
+				std::string plot = Theme::c("inactive_fg");
 				bool trace_color = false;
 				const auto& graph_color = Theme::g(gradients[index]).at(100 - y * 100 / graph_height);
-				plot += Theme::c("inactive_fg");
 				for (int x = 0; x < graph_width; ++x) {
 					const auto cell = graph[y].substr(size_t(x) * 3, 3);
 					const bool has_trace = cell != utf8_braille(0);
@@ -325,9 +361,9 @@ std::string draw() {
 					plot += has_trace ? cell : (y == graph_height / 2 ? (x % 20 == 0 ? "+" : "·")
 						: (x % 20 == 0 ? "┊" : " "));
 				}
-				out += plot;
+				rows[row + 1 + y].append(graph_col, plot, graph_width);
 			}
-			line(row + graph_height + 3, graph_col, fmt::format("-{} samples", graph_width * 2 - 1), "inactive_fg");
+			line(row + graph_height + 3, graph_col, fmt::format("-{} samples", graph_width * 2 - 1), "inactive_fg", graph_width - 3);
 			line(row + graph_height + 3, graph_col + graph_width - 3, "now", "inactive_fg");
 			row += graph_height + 4;
 		}
@@ -358,6 +394,6 @@ std::string draw() {
 		for (int i = 0; i < per_page and page * per_page + i < int(lines.size()); ++i)
 			line(section_row + 1 + i, 2, lines[page * per_page + i]);
 	}
-	return out + Fx::reset;
+	return finish();
 }
 }

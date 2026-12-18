@@ -35,7 +35,8 @@ while True:
 def expect(fd, marker, timeout=4):
     deadline = time.monotonic() + timeout
     output = bytearray()
-    while marker not in output:
+    # Wait for the end of synchronized output, including any row erasures.
+    while marker not in output or not output.endswith(b"\x1b[?2026l"):
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
             raise AssertionError(f"Missing {marker!r}, terminal tail {output[-400:]!r}")
@@ -59,19 +60,39 @@ def test_terminal(binary, root):
                 expect(master, b"g/G", timeout=8)
                 os.write(master, b"g")
                 # This must update without keyboard input despite the 15 s interval.
-                expect(master, b"Fixture1")
+                first = expect(master, b"Fixture1")
+                assert b"GPU activity" in first
+                for _ in range(2):
+                    frame = expect(master, b"")
+                    assert b"\x1b[2J" not in frame and b"No boxes shown" not in frame
+                    assert b"GPU detail /" not in frame and b" samples" not in frame
+                    assert any("\u2801" <= ch <= "\u28ff" for ch in frame.decode()), "history stopped"
+                os.write(master, b"\x1b[C")
+                expect(master, b"Charts 2/")
+                os.write(master, b"\x1b[D")
+                expect(master, b"Charts 1/")
+                termios.tcsetwinsize(slave, (40, 125))
+                resized = expect(master, b"GPU detail /")
+                assert b"GPU activity" in resized and b" samples" in resized
+                assert b"\x1b[2J" not in expect(master, b"")
                 os.write(master, b"\x1b[<0;36;3M")
                 expect(master, b"Fixture2")
                 os.write(master, b"p")
-                expect(master, b"Job2")
+                processes = expect(master, b"Job2")
+                assert b"\x1b[K" in processes and b"\x1b[2J" not in processes
                 (root / "collector/offline").touch()
                 expect(master, b"GPU disconnected")
                 for key in (b"i", b"p"):
                     os.write(master, key)
-                    frame = expect(master, b"GPU disconnected")
+                    # The offline message stays on screen without being reprinted.
+                    frame = expect(master, b"")
+                    assert b"No boxes shown" not in frame and b"\x1b[2J" not in frame
                     assert b"Job2" not in frame and b"12345672" not in frame
                 os.write(master, b"\x1b")
                 expect(master, b"g/G")
+                os.write(master, b"g")
+                expect(master, b"GPU detail /")
+                expect(master, b"Fixture1")
                 os.write(master, b"q")
                 assert app.wait(timeout=4) == 0
             finally:

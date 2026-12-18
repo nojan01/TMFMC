@@ -195,6 +195,6 @@ inline std::vector<std::string> braille(const std::deque<std::optional<double>>&
 extern bool active;
 void open(const std::string& id = "");
 bool input(const std::string& key);
-std::string draw();
+std::string draw(bool redraw);
 void shutdown();
 }
