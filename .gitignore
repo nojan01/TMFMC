@@ -79,6 +79,7 @@ CMakeFiles
 CMakeScripts
 Testing
 Makefile
+!/Makefile
 __pycache__/
 cmake_install.cmake
 install_manifest.txt

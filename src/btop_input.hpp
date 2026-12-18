@@ -21,6 +21,8 @@ tab-size = 4
 #include <array>
 #include <atomic>
 #include <deque>
+#include <mutex>
+#include <signal.h>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -41,10 +43,39 @@ namespace Input {
 
 	struct Mouse_loc {
 		int line, col, height, width;
+		string action{}; // Multiple hit boxes can dispatch the same action.
 	};
 
-	//? line, col, height, width
-	extern std::unordered_map<string, Mouse_loc> mouse_mappings;
+	using MouseMap = std::unordered_map<string, Mouse_loc>;
+	// Only the renderer writes the staging map.
+	// Clicks only consult the last complete frame, never the map being rebuilt.
+	extern MouseMap mouse_mappings;
+
+	inline string hit_test(const MouseMap& map, int col, int line) {
+		for (const auto& [key, pos] : map)
+			if (col >= pos.col and col < pos.col + pos.width and line >= pos.line and line < pos.line + pos.height)
+				return pos.action.empty() ? key : pos.action;
+		return {};
+	}
+
+	class MouseSnapshot {
+		std::mutex mutex;
+		MouseMap displayed;
+	public:
+		void publish(const MouseMap& frame) {
+			std::lock_guard lock(mutex);
+			displayed = frame;
+		}
+		string lookup(int col, int line) {
+			std::lock_guard lock(mutex);
+			return hit_test(displayed, col, line);
+		}
+	};
+	extern MouseSnapshot displayed_mouse;
+
+	inline void clear_cpu_gpu_labels(MouseMap& map) {
+		std::erase_if(map, [](const auto& entry) { return entry.first.starts_with("cpu_gpu:"); });
+	}
 
 	//* Signal mask used during polling read
 	extern sigset_t signal_mask;

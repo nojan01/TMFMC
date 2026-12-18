@@ -42,6 +42,16 @@ def clean(value, limit=320) -> str:
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
+def process_name(pid, proc_root=Path("/proc")):
+    # Linux comm is a byte string and can end in a truncated UTF-8 character.
+    try:
+        return (proc_root / str(pid) / "comm").read_text(encoding="utf-8", errors="replace").strip()
+    except PermissionError:
+        return "n/a - permission"
+    except OSError:
+        return "exited"
+
+
 def number(value) -> str:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return "?"
@@ -68,8 +78,8 @@ def gpu_pci_inventory(path=Path("/sys/bus/pci/devices")):
     try:
         entries = list(path.iterdir())
     except OSError as error:
-        return False, [], f"PCI GPU inventory unavailable: {type(error).__name__}: {error}"
-    present = False
+        return set(), [], f"PCI GPU inventory unavailable: {type(error).__name__}: {error}"
+    nvidia_pci = set()
     incomplete = False
     unbound = []
     for entry in entries:
@@ -79,7 +89,8 @@ def gpu_pci_inventory(path=Path("/sys/bus/pci/devices")):
             gpu = device_class == 0x03 or (device_class == 0x12 and vendor in (0x10de, 0x1002, 0x8086))
             if not gpu:
                 continue
-            present = present or vendor == 0x10de
+            if vendor == 0x10de:
+                nvidia_pci.add(entry.name)
             try:
                 (entry / "driver").lstat()
             except FileNotFoundError:
@@ -92,7 +103,7 @@ def gpu_pci_inventory(path=Path("/sys/bus/pci/devices")):
                 incomplete = True
         except (OSError, ValueError):
             incomplete = True
-    return present, unbound, "PCI GPU inventory incomplete; some devices could not be checked." if incomplete else ""
+    return nvidia_pci, unbound, "PCI GPU inventory incomplete; some devices could not be checked." if incomplete else ""
 
 
 def nvidia_status(present, init_error, binding_available):
@@ -154,8 +165,8 @@ class Nvidia(nvml.Nvml):
 def readings(device, denied):
     values = asdict(device)
     used, total = device.mem_used, device.mem_total
-    percent = number(used) != "?" and number(total) != "?" and total > 0
-    values["vram"] = 100 * used / total if percent else used
+    percent = number(total) != "?" and total > 0
+    values["vram"] = 100 * used / total if percent and number(used) != "?" else used
     # AMD reports gfx_clock; Intel/NVIDIA expose sm_clock (zero is a valid clock).
     if values["sm_clock"] is None:
         values["sm_clock"] = values["gfx_clock"]
@@ -210,22 +221,23 @@ def sysfs_denied(card):
 class Sampler:
     def __init__(self):
         self.nvidia = Nvidia()
-        self.counters = LinuxCounters()
+        self.counters = LinuxCounters(enable_wsl_amd=False)
         self.found = []
         self.next_discovery = 0.0
         self.status = ""
-        self.nvidia_present = False
+        self.nvidia_pci = set()
         self.unbound_gpus = []
         self.inventory_status = ""
 
     def discover(self):
-        self.nvidia_present, self.unbound_gpus, self.inventory_status = gpu_pci_inventory()
+        self.nvidia_pci, self.unbound_gpus, self.inventory_status = gpu_pci_inventory()
         self.nvidia.refresh()
         # Use the same backend objects for discovery and sampling. No name/index joins.
-        found = [c for c in drm.cards() if c.driver in ("amdgpu", "radeon", "i915", "xe")]
+        found = [] if self.counters.wsl else [
+            c for c in drm.cards() if c.driver in ("amdgpu", "radeon", "i915", "xe")]
         previous = {(c.pdev, os.fspath(c.sysfs)): c for c in self.found}
         identities = {(c.pdev, os.fspath(c.sysfs)) for c in found}
-        if identities != set(previous) or not isinstance(self.counters.drm, DeviceCounters):
+        if not self.counters.wsl and (identities != set(previous) or not isinstance(self.counters.drm, DeviceCounters)):
             if self.counters.drm:
                 self.counters.drm.close()
             self.found = found
@@ -261,6 +273,9 @@ class Sampler:
         procs, _ = self.counters.sample()
         devices = []
         failures = []
+        for index, (code, message) in self.nvidia.handle_errors.items():
+            hint = " (permission denied, elevated access may be required)" if code == 4 else ""
+            failures.append(f"NVML device {index}: nvmlDeviceGetHandleByIndex failed{hint}: {message}")
         for index, handle in self.nvidia.handles:
             try:
                 device, denied = self.nvidia.one(index, handle)
@@ -308,12 +323,7 @@ class Sampler:
             for pid, proc in sorted(procs.get(pci_key(device.pci_bus), {}).items()):
                 if getattr(proc, "inferred_by", ""):
                     continue  # never present guessed local ownership as measured
-                try:
-                    name = Path(f"/proc/{pid}/comm").read_text().strip()
-                except PermissionError:
-                    name = "n/a - permission"
-                except OSError:
-                    name = "exited"
+                name = process_name(pid)
                 memory = number(proc.dedicated) if proc.attributed and "dedicated" in proc.available else "?"
                 engines = ", ".join(
                     f"{key}={value:.1f}%" if number(value) != "?" else f"{key}=n/a"
@@ -335,9 +345,21 @@ class Sampler:
             records.append((identity, name, "PCI",
                             "Kein Kernel-Treiber gebunden; passenden GPU-Treiber installieren.",
                             readings(device, set()), {}, []))
+            existing.add(identity)
+        # PCI addresses identify missing GPUs. An NVML index alone cannot
+        # identify which PCI device failed, so keep its error in global status.
+        for address in sorted(self.nvidia_pci):
+            identity = pci(address)
+            if not identity or identity in existing:
+                continue
+            device = DeviceTelemetry(index=0, name="NVIDIA GPU", source="PCI")
+            records.append((identity, device.name, device.source,
+                            "PCI GPU detected, NVML telemetry unavailable.",
+                            readings(device, set()), {"pci_bus": identity}, []))
         self.status = "; ".join(filter(None, (
             self.inventory_status,
-            nvidia_status(self.nvidia_present, self.nvidia.init_error, nvml.N is not None),
+            "WSL: NVIDIA via NVML only. AMD SMI and native DRM are disabled." if self.counters.wsl else "",
+            nvidia_status(bool(self.nvidia_pci), self.nvidia.init_error, nvml.N is not None),
             *failures)))
         return records
 

@@ -18,6 +18,38 @@ static void device(GpuDetail::Decoder& decoder, const std::string& id,
 
 int main() {
 	using namespace GpuDetail;
+	Decoder memory;
+	auto sample = [&](const std::string& value, const std::string& unit) {
+		memory.line("T\t1");
+		device(memory, "card", value, unit);
+		check(memory.line("Z"), "memory frame");
+	};
+	sample("50", "%");
+	sample("?", "MiB");
+	sample("52", "%");
+	const auto& vram = memory.devices.at("card").metrics.at("vram");
+	check(vram.unit == "%" and vram.history == std::deque<std::optional<double>>{50, {}, 52},
+		"missing VRAM and capacity must leave one gap in percentage history");
+	sample("32", "MiB");
+	check(memory.devices.at("card").metrics.at("vram").history.size() == 1,
+		"real VRAM unit changes still reset the series");
+	memory.line("T\t1");
+	memory.line("G\tcard\tGPU\tDRM\told warning");
+	memory.line("I\tmem_used\t12345678");
+	memory.line("P\t123\tOldJob\t1048576\t3d=88.0%");
+	for (const auto& key : metric_keys) memory.line("M\t" + key + "\t42\t\tMiB");
+	memory.line("E");
+	check(memory.line("Z"), "process frame");
+	memory.line("T\t1");
+	check(memory.line("Z"), "disconnect frame");
+	const auto& offline = memory.devices.at("card");
+	check(not offline.present and offline.status.empty() and offline.info.empty() and offline.processes.empty(),
+		"offline GPU must drop process rows, old errors and dynamic device info");
+	check(offline.metrics.at("vram").history == std::deque<std::optional<double>>{32, 42, {}},
+		"disconnect must keep history and insert a gap");
+	sample("17", "MiB");
+	check(memory.devices.at("card").present and memory.devices.at("card").metrics.at("vram").history.size() == 4,
+		"reconnected GPU should resume history");
 	Decoder empty;
 	check(not empty.has_frame, "inventory must start in loading state");
 	empty.line("T\t1");

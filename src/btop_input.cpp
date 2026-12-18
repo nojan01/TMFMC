@@ -88,7 +88,8 @@ namespace Input {
 	sigset_t signal_mask;
 	std::atomic<bool> polling (false);
 	array<int, 2> mouse_pos;
-	std::unordered_map<string, Mouse_loc> mouse_mappings;
+	MouseMap mouse_mappings;
+	MouseSnapshot displayed_mouse;
 	bool dragging_scroll;
 
 	deque<string> history(50, "");
@@ -178,12 +179,9 @@ namespace Input {
 					if (key == "mouse_click" or key == "mouse_drag") {
 						const auto& [col, line] = mouse_pos;
 
-						for (const auto& [mapped_key, pos] : (Menu::active ? Menu::mouse_mappings : mouse_mappings)) {
-							if (col >= pos.col and col < pos.col + pos.width and line >= pos.line and line < pos.line + pos.height) {
-								key = mapped_key;
-								break;
-							}
-						}
+						auto action = Menu::active ? hit_test(Menu::mouse_mappings, col, line)
+						                           : displayed_mouse.lookup(col, line);
+						if (not action.empty()) key = std::move(action);
 					}
 				}
 

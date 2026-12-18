@@ -129,10 +129,14 @@ public:
 			pending_status = fields[1];
 		} else if (text == "Z" and not current) {
 			for (auto& [id, old] : devices) {
-				old.present = false;
 				if (not pending.contains(id)) {
+					old.present = false;
+					old.status.clear();
+					old.info.clear();
+					old.processes.clear();
 					for (auto& [key, metric] : old.metrics) {
 						metric.value.reset();
+						metric.reason.clear();
 						metric.history.push_back({});
 						while (metric.history.size() > 300) metric.history.pop_front();
 					}
@@ -143,6 +147,8 @@ public:
 				for (auto& [key, metric] : device.metrics) {
 					if (previous != devices.end()) {
 						const auto& old = previous->second.metrics.at(key);
+						// A gap carries no unit conversion, even if capacity also vanished.
+						if (key == "vram" and not metric.value) metric.unit = old.unit;
 						if (old.unit == metric.unit) metric.history = old.history;
 					}
 					metric.history.push_back(metric.value);

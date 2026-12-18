@@ -179,6 +179,7 @@ static void poll() {
 std::string draw() {
 	using namespace Tools;
 	poll();
+	Input::mouse_mappings.clear();
 	const int width = Term::width, height = Term::height;
 	if (width < 20 or height < 12)
 		return Term::clear + Mv::to(1, 1) + "Enlarge terminal. Esc Back.";
@@ -198,8 +199,6 @@ std::string draw() {
 			line(8 + i, 2, lines[page * per_page + i], "inactive_fg");
 		if (pages > 1) line(height - 2, 2, fmt::format("Status {}/{} | Left/Right Page", page + 1, pages), "hi_fg");
 	};
-	// This view owns mouse mappings until calcSizes restores the normal view.
-	Input::mouse_mappings.clear();
 	line(1, 2, "GPU detail / GPUTaskman 0.7.0", "title");
 	line(2, 2, "Tab GPU | c Charts | i Device | p Processes | <- -> Page | r Retry | Esc Back", "hi_fg");
 	if (not error.empty()) {
@@ -222,7 +221,9 @@ std::string draw() {
 	if (selected.empty()) selected = decoder.devices.begin()->first;
 	auto it = decoder.devices.find(selected);
 	if (it == decoder.devices.end()) {
-		line(4, 2, "Selected GPU is not detected by the collector. Tab selects a detected GPU.", "title");
+		line(4, 2, selected == "select"
+			? "PCI address unavailable. Press Tab to select a detected GPU."
+			: "Selected GPU is not detected by the collector. Tab selects a detected GPU.", "title");
 		status_page(decoder.status);
 		return out + Fx::reset;
 	}
@@ -264,7 +265,7 @@ std::string draw() {
 	if (more_status) line(6 + visible_status, 2, "Status: i Device", "hi_fg");
 	const int section_row = 6 + std::max(1, visible_status + int(more_status));
 	line(height, 2, "Esc Back | Tab Next GPU | Braille history: 1 sample/s, up to 300 samples", "inactive_fg");
-	if (not device.present and mode == 0) {
+	if (not device.present) {
 		line(section_row + 1, 2, "GPU disconnected. History is retained; no current readings.", "title");
 		return out + Fx::reset;
 	}

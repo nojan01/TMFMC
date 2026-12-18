@@ -999,9 +999,11 @@ namespace Cpu {
 
 	#ifdef GPU_SUPPORT
 		//? Gpu brief info
+		Input::clear_cpu_gpu_labels(Input::mouse_mappings);
 		if (show_gpu) {
 			for (const auto i : gpu_slice) {
-				Input::mouse_mappings["gpu_detail:" + (gpus[i].pci_bus_id.empty() ? "select" : gpus[i].pci_bus_id)] = {b_y + cy + 1, b_x + 1, 1, 5};
+				Input::mouse_mappings["cpu_gpu:" + to_string(i)] =
+					{b_y + cy + 1, b_x + 1, 1, 5, "gpu_detail:" + (gpus[i].pci_bus_id.empty() ? "select" : gpus[i].pci_bus_id)};
 				out += Mv::to(b_y + ++cy, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU";
 				if (gpus.size() > 1) out += rjust(to_string(i), 1 + (gpus.size() > 9));
 				if (gpus[i].supported_functions.gpu_utilization) {
@@ -1116,7 +1118,8 @@ namespace Gpu {
 		//* Redraw elements not needed to be updated every cycle
 		if (redraw[index]) {
 			out += box[index];
-			Input::mouse_mappings["gpu_detail:" + (gpu.pci_bus_id.empty() ? "select" : gpu.pci_bus_id)] = {y, x + 4, 1, std::max(1, width - 8)};
+			Input::mouse_mappings["panel_gpu:" + to_string(index)] =
+				{y, x + 4, 1, std::max(1, width - 8), "gpu_detail:" + (gpu.pci_bus_id.empty() ? "select" : gpu.pci_bus_id)};
 
 			int graph_low_height = single_graph ? 0 : b_height_vec[index] - graph_up_height;
 
@@ -1292,6 +1295,7 @@ namespace Mem {
 		//* Redraw elements not needed to be updated every cycle
 		if (redraw) {
 			out += box;
+			Input::mouse_mappings["d"] = {y, (show_disks ? divider + 3 : x + width - 8), 1, 5};
 			mem_meters.clear();
 			mem_graphs.clear();
 			disk_meters_free.clear();
@@ -2306,12 +2310,6 @@ namespace Draw {
 		}
 		if (Menu::active) Menu::redraw = true;
 
-		Input::mouse_mappings.clear();
-		Input::mouse_mappings["gpu_detail:"] = {Term::height + 1, int(shortcut_footer.find("g/G detail")) + 1, 1, 10};
-	#ifdef GPU_SUPPORT
-		Input::mouse_mappings["5"] = {Term::height + 1, int(shortcut_footer.find("5 gpu")) + 1, 1, 5};
-	#endif
-
 		Cpu::x = Mem::x = Net::x = Proc::x = 1;
 		Cpu::y = Mem::y = Net::y = Proc::y = 1;
 		Cpu::width = Mem::width = Net::width = Proc::width = 0;
@@ -2560,7 +2558,6 @@ namespace Draw {
 			box = createBox(x, y, width, height, Theme::c("mem_box"), true, "mem", "", 2);
 			box += Mv::to(y, (show_disks ? divider + 2 : x + width - 9)) + Theme::c("mem_box") + Symbols::title_left + (show_disks ? Fx::b : "")
 				+ Theme::c("hi_fg") + 'd' + Theme::c("title") + "isks" + Fx::ub + Theme::c("mem_box") + Symbols::title_right;
-			Input::mouse_mappings["d"] = {y, (show_disks ? divider + 3 : x + width - 8), 1, 5};
 			if (show_disks) {
 				box += Mv::to(y, divider) + Symbols::div_up + Mv::to(y + height - 1, divider) + Symbols::div_down + Theme::c("div_line");
 				for (auto i : iota(1, height - 1))

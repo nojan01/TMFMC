@@ -38,7 +38,7 @@ Terminal monitor for many-core and multi-GPU servers. Based on
 - Open **License** from the main menu for attribution and licensing information,
   including Scott Hanselman's MIT-licensed gputaskman telemetry.
 
-Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.9-1_amd64.deb` and launch with `tmfmc`.
+Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.10-1_amd64.deb` and launch with `tmfmc`.
 Configuration is stored in `${XDG_CONFIG_HOME:-~/.config}/tmfmc/tmfmc.conf`.
 CPU, GPU, memory and network graphs use Braille by default. The xterm desktop launcher uses the bundled FreeMono font at 13 points in UTF-8 mode and requests an initial size of 112 columns × 34 rows. For other terminal emulators, select a monospace font with Braille coverage.
 The GPU Taskmanager color scheme is used for new configurations.
@@ -50,11 +50,31 @@ and must be installed separately for NVIDIA telemetry. Driver libraries are
 supplied by the system; the Debian package does not install a GPU driver.
 Installations with an older system Python can provide a `collector/python`
 symlink to a compatible interpreter without changing the system default.
+On WSL the bundled collector supports NVIDIA through NVML only. AMD SMI
+is not bundled. Native Linux uses DRM for supported Intel and AMD devices.
+
+GPU details refresh at least once per second even with a longer dashboard
+interval. When a GPU goes offline, its process list and live readings are
+cleared. Its chart history is retained with gaps until it reconnects.
+NVIDIA devices visible on PCI remain listed when NVML cannot open them.
+Handle errors report the NVML index separately because the index alone
+cannot identify a PCI address.
 
 ```sh
 make -j4 CXX=g++-14 CC=gcc-14 GPU_SUPPORT=true INTEL_GPU_SUPPORT=true RSMI_STATIC=false
 ./bin/btop --version
 ./package-deb.sh
+```
+
+Alternatively, build with CMake 3.25+ and run the test suite. Install
+GoogleTest locally or allow CMake to fetch it during configuration.
+
+```sh
+cmake -S . -B build -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DBUILD_TESTING=ON
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+./package-deb.sh build/btop
+(cd dist && sha256sum -c SHA256SUMS)
 ```
 
 TMFMC changes © 2026 Norbert Jander. See [LICENSE](LICENSE), [NOTICE](NOTICE) and [upstream documentation](README.upstream.md).

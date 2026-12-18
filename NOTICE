@@ -5,7 +5,7 @@ Licensed under Apache-2.0. See LICENSE.
 The GPU Taskmanager theme is licensed under MIT. See themes/LICENSE-GPU-Taskmanager.txt.
 Bundled third-party components retain their own notices and licenses.
 
-The optional GPU detail collector contains unmodified Linux telemetry modules
+The optional GPU detail collector includes adapted Linux telemetry modules
 from gputaskman 0.7.0, copyright Scott Hanselman, licensed under MIT.
 See collector/UPSTREAM.md and collector/vendor/LICENSE-gputaskman.
 
