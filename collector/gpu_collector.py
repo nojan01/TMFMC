@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Read-only Linux adapter for the MIT gputaskman 0.7.0 telemetry backends."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import sys
+import time
+
+if sys.version_info < (3, 11):
+    sys.exit("GPU detail collector requires Python 3.11 or newer.")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "vendor"))
+from gputaskman import drm, nvml  # noqa: E402
+from gputaskman.linux import LinuxCounters, pci_key  # noqa: E402
+from gputaskman.telemetry import DeviceTelemetry  # noqa: E402
+
+METRICS = ("util_gpu", "vram", "temp", "power_w", "sm_clock", "util_mem",
+           "enc", "dec", "video")
+NVML_QUERIES = {
+    "nvmlDeviceGetUtilizationRates": ("util_gpu", "util_mem"),
+    "nvmlDeviceGetMemoryInfo": ("vram",),
+    "nvmlDeviceGetTemperature": ("temp",),
+    "nvmlDeviceGetPowerUsage": ("power_w",),
+    "nvmlDeviceGetClockInfo": ("sm_clock",),
+    "nvmlDeviceGetEncoderUtilization": ("enc",),
+    "nvmlDeviceGetDecoderUtilization": ("dec",),
+}
+
+
+def clean(value, limit=320) -> str:
+    # Protocol fields and terminal strings cannot contain control/escape sequences.
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    text = "".join(c if 32 <= ord(c) < 127 else " " for c in str(value))
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def number(value) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "?"
+    try:
+        return str(value) if math.isfinite(value) and value >= 0 else "?"
+    except OverflowError:
+        return "?"
+
+
+def pci(value) -> str:
+    if isinstance(value, bytes):
+        value = value.decode("ascii", errors="replace")
+    if not isinstance(value, str):
+        return ""
+    match = re.fullmatch(r"([0-9a-fA-F]{4,8}):([0-9a-fA-F]{2}):([0-9a-fA-F]{2})\.([0-7])", value)
+    if not match:
+        return ""
+    domain, bus, slot, function = (int(x, 16) for x in match.groups())
+    return f"{domain:04x}:{bus:02x}:{slot:02x}.{function:x}"
+
+
+def gpu_pci_inventory(path=Path("/sys/bus/pci/devices")):
+    """Find PCI GPUs and distinguish an unbound device from an unreadable one."""
+    try:
+        entries = list(path.iterdir())
+    except OSError as error:
+        return False, [], f"PCI GPU inventory unavailable: {type(error).__name__}: {error}"
+    present = False
+    incomplete = False
+    unbound = []
+    for entry in entries:
+        try:
+            vendor = int((entry / "vendor").read_text().strip(), 16)
+            device_class = int((entry / "class").read_text().strip(), 16) >> 16
+            gpu = device_class == 0x03 or (device_class == 0x12 and vendor in (0x10de, 0x1002, 0x8086))
+            if not gpu:
+                continue
+            present = present or vendor == 0x10de
+            try:
+                (entry / "driver").lstat()
+            except FileNotFoundError:
+                if entry.exists():
+                    unbound.append((entry.name, vendor))
+                else:
+                    incomplete = True
+        except FileNotFoundError:
+            if entry.exists():
+                incomplete = True
+        except (OSError, ValueError):
+            incomplete = True
+    return present, unbound, "PCI GPU inventory incomplete; some devices could not be checked." if incomplete else ""
+
+
+def nvidia_status(present, init_error, binding_available):
+    if not present:
+        return ""
+    if not binding_available:
+        return "NVIDIA GPU detected; python3-pynvml / nvidia-ml-py is required for NVIDIA telemetry."
+    return init_error
+
+
+class Nvidia(nvml.Nvml):
+    """Keep upstream reads, but preserve explicit per-query permission failures."""
+    def __init__(self):
+        self.denied = set()
+        self.failures = set()
+        self.init_error = ""
+        super().__init__()
+
+    def refresh(self):
+        super().refresh()
+        self.init_error = ""
+        if nvml.N is not None and not self.ok:
+            try:
+                nvml.N.nvmlInit()
+            except Exception as error:
+                hint = " (sudo / elevated access required)" if getattr(error, "value", None) == 4 else ""
+                self.init_error = f"NVML initialization failed{hint}: {type(error).__name__}: {error}"
+            else:
+                nvml.N.nvmlShutdown()
+                self.init_error = "NVML device enumeration failed; retrying."
+
+    def _read(self, fn, *args, default=None):
+        def checked(*values):
+            try:
+                return fn(*values)
+            except Exception as error:
+                self.failures.add(f"{fn.__name__}: {type(error).__name__}: {error}")
+                if getattr(error, "value", None) == 4:  # NVML_ERROR_NO_PERMISSION
+                    # The same API also queries memory/video clocks.
+                    if fn.__name__ != "nvmlDeviceGetClockInfo" or args[1] == nvml.N.NVML_CLOCK_SM:
+                        self.denied.update(NVML_QUERIES.get(fn.__name__, (fn.__name__,)))
+                    else:
+                        self.denied.add("non-SM clock")
+                raise
+        return super()._read(checked, *args, default=default)
+
+    def one(self, index, handle):
+        saved = self.handles
+        self.denied = set()
+        self.failures = set()
+        self.handles = [(index, handle)]
+        try:
+            samples = self.sample()
+            return (samples[0] if samples else None), set(self.denied)
+        finally:
+            self.handles = saved
+
+
+def readings(device, denied):
+    values = asdict(device)
+    used, total = device.mem_used, device.mem_total
+    percent = number(used) != "?" and number(total) != "?" and total > 0
+    values["vram"] = 100 * used / total if percent else used
+    # AMD reports gfx_clock; Intel/NVIDIA expose sm_clock (zero is a valid clock).
+    if values["sm_clock"] is None:
+        values["sm_clock"] = values["gfx_clock"]
+    out = []
+    for key in METRICS:
+        value = number(values[key])
+        reason = "permission" if value == "?" and key in denied else "unavailable"
+        unit = "%" if key in ("util_gpu", "util_mem", "enc", "dec", "video") else {
+            "temp": "C", "power_w": "W", "sm_clock": "MHz", "vram": "%" if percent else "MiB"}[key]
+        if key == "vram" and not percent and value != "?":
+            value = number(used / 1048576)
+        out.append((key, value, "" if value != "?" else reason, unit))
+    return out
+
+
+class DeviceCounters(drm.DrmCounters):
+    def _estimate_mapped(self, wanted):
+        # This adapter only displays measured counters, never mapped-memory estimates.
+        return
+
+
+_denied_paths = set()
+
+
+def _read_sysfs(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            return stream.read().strip()
+    except PermissionError:
+        _denied_paths.add(os.fspath(path))
+        return None
+    except OSError:
+        return None  # upstream semantics: missing/disconnected sensor
+
+
+# Preserve upstream sources unchanged while retaining permission provenance.
+drm._read = _read_sysfs
+
+
+def sysfs_denied(card):
+    fields = {
+        "gpu_busy_percent": "util_gpu", "mem_busy_percent": "util_mem",
+        "mem_info_vram_used": "vram", "mem_info_vram_total": "vram",
+        "temp1_input": "temp", "power1_average": "power_w", "power1_input": "power_w",
+        "freq1_input": "sm_clock", "pp_dpm_sclk": "sm_clock",
+        "gt_cur_freq_mhz": "sm_clock", "rps_cur_freq_mhz": "sm_clock",
+    }
+    return {fields[Path(path).name] for path in _denied_paths
+            if path.startswith(os.fspath(card.sysfs) + "/") and Path(path).name in fields}
+
+
+class Sampler:
+    def __init__(self):
+        self.nvidia = Nvidia()
+        self.counters = LinuxCounters()
+        self.found = []
+        self.next_discovery = 0.0
+        self.status = ""
+        self.nvidia_present = False
+        self.unbound_gpus = []
+        self.inventory_status = ""
+
+    def discover(self):
+        self.nvidia_present, self.unbound_gpus, self.inventory_status = gpu_pci_inventory()
+        self.nvidia.refresh()
+        # Use the same backend objects for discovery and sampling. No name/index joins.
+        found = [c for c in drm.cards() if c.driver in ("amdgpu", "radeon", "i915", "xe")]
+        previous = {(c.pdev, os.fspath(c.sysfs)): c for c in self.found}
+        identities = {(c.pdev, os.fspath(c.sysfs)) for c in found}
+        if identities != set(previous) or not isinstance(self.counters.drm, DeviceCounters):
+            if self.counters.drm:
+                self.counters.drm.close()
+            self.found = found
+            self.counters.drm = DeviceCounters(found)
+            self.counters.drm.scan_budget = 0.15
+            self.counters.drm.maps_budget = 0
+            # Arm rates, without start()'s unbudgeted process scan. A shared
+            # package PMU must never be shown as an individual GPU's activity.
+            paths = [drm._intel_pmu_path(c) for c in found if c.intel]
+            for card in found:
+                if card.intel:
+                    path = drm._intel_pmu_path(card)
+                    if path is not None and paths.count(path) > 1:
+                        card.pmu_state.update(fds={}, prev={}, fail="shared")
+                    else:
+                        drm._intel_pmu_rates(card)
+                    if card.integrated:
+                        drm._intel_rapl_w()
+        # Keep stateful card/counter objects when inventory is unchanged.
+        self.counters._devices = []
+        if nvml.N is not None and self.nvidia.ok:
+            for _, handle in self.nvidia.handles:
+                info = self.nvidia._read(nvml.N.nvmlDeviceGetPciInfo, handle)
+                identity = pci(info.busId) if info is not None else ""
+                if identity:
+                    self.counters._devices.append((pci_key(identity), handle))
+        self.next_discovery = time.monotonic() + 5
+
+    def sample(self):
+        if time.monotonic() >= self.next_discovery:
+            self.discover()
+        _denied_paths.clear()
+        procs, _ = self.counters.sample()
+        devices = []
+        failures = []
+        for index, handle in self.nvidia.handles:
+            try:
+                device, denied = self.nvidia.one(index, handle)
+            except Exception as error:
+                failures.append(f"NVML device {index}: {type(error).__name__}: {error}")
+                continue
+            if device and pci(device.pci_bus):
+                devices.append((device, denied, None, "; ".join(sorted(self.nvidia.failures))))
+            else:
+                failures.append(f"NVML device {index}: " + (
+                    "; ".join(sorted(self.nvidia.failures)) or "No valid device sample / PCI identity."))
+        for index, card in enumerate(self.found):
+            device_error = ""
+            try:
+                device = drm.read_device(card, index)
+            except Exception as error:
+                device = DeviceTelemetry(index=index, name=card.name, source="DRM")
+                device_error = f"Device sample failed: {type(error).__name__}: {error}"
+            device.pci_bus = card.pdev
+            denied = sysfs_denied(card)
+            if card.pmu_state.get("fail") == "denied":
+                denied.update(("util_gpu", "video"))
+            if card.intel and card.integrated and device.power_w is None and drm._INTEL_RAPL_FAIL == "denied":
+                denied.add("power_w")
+            devices.append((device, denied, card, device_error))
+        records = []
+        for device, denied, card, device_error in devices:
+            identity = pci(device.pci_bus)
+            if not identity:  # a non-PCI device still has a stable backend/sysfs identity
+                identity = "drm:" + os.fspath(card.sysfs)
+            status = self.counters.process_status.get(pci_key(device.pci_bus), "") if not card else self.counters.drm.status
+            if card:
+                status = "; ".join(filter(None, (drm.intel_counter_status(card, device), status)))
+            status = "; ".join(filter(None, (device_error, status)))
+            info = {key: value for key, value in asdict(device).items()
+                    if key not in METRICS and key != "index"}
+            info["memory_note"] = (
+                "Visible DRM client sum, may overlap; capacity may be estimated; not device-wide VRAM."
+                if card and card.intel else "Driver-reported device memory.")
+            if denied:
+                info["permission_note"] = "sudo / elevated access needed for: " + ", ".join(sorted(denied))
+            if card and card.intel and device.video is not None:
+                info["video_note"] = "Unified video engine; not separate encoder/decoder counters."
+            rows = []
+            for pid, proc in sorted(procs.get(pci_key(device.pci_bus), {}).items()):
+                if getattr(proc, "inferred_by", ""):
+                    continue  # never present guessed local ownership as measured
+                try:
+                    name = Path(f"/proc/{pid}/comm").read_text().strip()
+                except PermissionError:
+                    name = "n/a - permission"
+                except OSError:
+                    name = "exited"
+                memory = number(proc.dedicated) if proc.attributed and "dedicated" in proc.available else "?"
+                engines = ", ".join(
+                    f"{key}={value:.1f}%" if number(value) != "?" else f"{key}=n/a"
+                    for key, value in proc.engines.items()
+                ) if "engine" in proc.available else proc.engine_reason or "n/a"
+                rows.append((pid, name, memory, engines))
+            for pid, proc in sorted(self.counters.host_procs.get(pci_key(device.pci_bus), {}).items()):
+                memory = number(proc.dedicated) if proc.attributed and "dedicated" in proc.available else "?"
+                rows.append((pid, "host PID (owner unresolved)", memory,
+                             "host namespace; not looked up in local /proc"))
+            records.append((identity, device.name, device.source, status, readings(device, denied), info, rows))
+        existing = {record[0] for record in records}
+        for address, vendor in self.unbound_gpus:
+            identity = pci(address)
+            if not identity or identity in existing:
+                continue
+            name = {0x10de: "NVIDIA GPU", 0x1002: "AMD GPU", 0x8086: "Intel GPU"}.get(vendor, "PCI GPU")
+            device = DeviceTelemetry(index=0, name=name, source="PCI")
+            records.append((identity, name, "PCI",
+                            "Kein Kernel-Treiber gebunden; passenden GPU-Treiber installieren.",
+                            readings(device, set()), {}, []))
+        self.status = "; ".join(filter(None, (
+            self.inventory_status,
+            nvidia_status(self.nvidia_present, self.nvidia.init_error, nvml.N is not None),
+            *failures)))
+        return records
+
+    def close(self):
+        self.counters.close()
+        self.nvidia.close()
+
+
+def emit(records, status=""):
+    print("T\t1")
+    for identity, name, source, device_status, metrics, info, processes in records:
+        print("\t".join((*map(clean, ("G", identity, name, source)), clean(device_status, 4096))))
+        for metric in metrics:
+            print("\t".join(map(clean, ("M", *metric))))
+        for key, value in info.items():
+            if isinstance(value, (list, tuple)):
+                value = ", ".join(map(str, value)) or "none"
+            print("\t".join(map(clean, ("I", key, "n/a" if value is None else value))))
+        for row in processes[:1024]:
+            print("\t".join(map(clean, ("P", *row))))
+        print("E")
+    print("S\t" + clean(status, 4096))
+    print("Z", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--parent-pid", type=int)
+    args = parser.parse_args()
+    if args.parent_pid is not None:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "Cannot set collector parent-death signal")
+        if os.getppid() != args.parent_pid:
+            return
+    running = True
+
+    def stop(*_):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    sampler = Sampler()
+    try:
+        while running:
+            started = time.monotonic()
+            emit(sampler.sample(), sampler.status)
+            if args.once:
+                break
+            time.sleep(max(0.1, 1 - (time.monotonic() - started)))
+    finally:
+        sampler.close()
+
+
+if __name__ == "__main__":
+    main()

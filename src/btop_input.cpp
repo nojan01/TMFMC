@@ -29,6 +29,7 @@ tab-size = 4
 #include <cmath>
 
 #include "btop_input.hpp"
+#include "gpu_detail.hpp"
 #include "btop_preset.hpp"
 #include "btop_tools.hpp"
 #include "btop_config.hpp"
@@ -220,6 +221,18 @@ namespace Input {
 			auto vim_keys = Config::getB("vim_keys");
 			auto help_key = (vim_keys ? "H" : "h");
 			auto kill_key = (vim_keys ? "K" : "k");
+			if (not filtering and key != "q"
+				and (GpuDetail::active or key == "g" or key == "G" or key.starts_with("gpu_detail:"))) {
+				atomic_wait(Runner::active);
+				if (not GpuDetail::active)
+					GpuDetail::open(key.starts_with("gpu_detail:") ? string(key.substr(11)) : "");
+				else if (not GpuDetail::input(string(key))) {
+					Draw::calcSizes();
+					Draw::update_clock(true);
+				}
+				Runner::run("all", false, true);
+				return;
+			}
 			//? Global input actions
 			if (not filtering) {
 				bool keep_going = false;
@@ -562,7 +575,7 @@ namespace Input {
 				    Menu::show(Menu::Menus::Renice);
 				    return;
 			    }
-				else if (is_in(key, "up", "down", "page_up", "page_down", "home", "end") or (vim_keys and is_in(key, "j", "k", "g", "G"))) {
+				else if (is_in(key, "up", "down", "page_up", "page_down", "home", "end") or (vim_keys and is_in(key, "j", "k"))) {
 					proc_mouse_scroll:
 					redraw = false;
 					auto old_selected = Config::getI("proc_selected");

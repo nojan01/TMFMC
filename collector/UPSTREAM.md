@@ -1,0 +1,21 @@
+# GPU telemetry subset
+
+Source: https://github.com/shanselman/gputaskman/tree/v0.7.0
+Commit: `5c93b29219fb55e7ed397a8fce4f36e36e6e62fa`
+License: MIT, copyright Scott Hanselman; see `vendor/LICENSE-gputaskman`.
+
+The files in `vendor/gputaskman/` are unmodified upstream files: Linux NVML,
+DRM/sysfs/perf telemetry and the data types they import. `dxgi.py` and `pdh.py`
+are included for their shared adapter/process types, not to query Windows.
+No Qt, Textual, stress tests, model inspection, local server probes or recordings
+are included. The adapter `gpu_collector.py` emits only read-only device and
+process telemetry. Driver libraries are never bundled.
+
+The eight primary charts follow the Qt6 frontend's `METRICS` table at
+`nojan01/gputaskman-qt6`, commit `2cbf34a`. Intel unified video is a separate
+chart: it is not mislabelled as separate encoder/decoder activity.
+
+Python 3.11+ is required; NVIDIA additionally uses `nvidia-ml-py`. Missing
+dependencies are reported in the detail view. TMFMC never invokes sudo or pkexec.
+Permission failures refer to the specific query, not the GPU model. Process
+inspection is budgeted; missing/uninspectable processes are explicitly reported.

@@ -197,6 +197,11 @@ namespace Gpu {
 
 		struct nvmlUtilization_t {unsigned int gpu, memory;};
 		struct nvmlMemory_t {unsigned long long total, free, used;};
+		struct nvmlPciInfo_t {
+			char legacy_bus_id[16];
+			unsigned int domain, bus, device, device_id, subsystem_id;
+			char bus_id[32];
+		};
 
 		//? Function pointers
 		const char* (*nvmlErrorString)(nvmlReturn_t);
@@ -1418,6 +1423,12 @@ namespace Gpu {
 						gpus[i].supported_functions = {false, false, false, false, false, false, false, false, false, false};
     					continue;
         			}
+					auto pci_info = reinterpret_cast<nvmlReturn_t (*)(nvmlDevice_t, nvmlPciInfo_t*)>(
+						dlsym(nvml_dl_handle, "nvmlDeviceGetPciInfo_v3"));
+					nvmlPciInfo_t pci{};
+					if (pci_info and pci_info(devices[i], &pci) == NVML_SUCCESS)
+						gpus[i].pci_bus_id = fmt::format("{:04x}:{:02x}:{:02x}.{}", pci.domain, pci.bus, pci.device,
+							string(pci.bus_id).empty() ? '0' : string(pci.bus_id).back());
 
 					//? Device name
 					char name[NVML_DEVICE_NAME_BUFFER_SIZE];
@@ -1756,6 +1767,17 @@ namespace Gpu {
 
 			for (uint32_t i = 0; i < device_count; ++i) {
 				if constexpr(is_init) {
+					uint64_t pci_id = 0;
+				#if defined(RSMI_STATIC)
+					auto pci_result = rsmi_dev_pci_id_get(i, &pci_id);
+					if (pci_result == RSMI_STATUS_SUCCESS)
+				#else
+					auto pci_info = reinterpret_cast<rsmi_status_t (*)(uint32_t, uint64_t*)>(
+						dlsym(rsmi_dl_handle, "rsmi_dev_pci_id_get"));
+					if (pci_info and pci_info(i, &pci_id) == RSMI_STATUS_SUCCESS)
+				#endif
+						gpus_slice[i].pci_bus_id = fmt::format("{:04x}:{:02x}:{:02x}.{}", pci_id >> 32,
+							(pci_id >> 8) & 255, (pci_id >> 3) & 31, pci_id & 7);
 					//? Device name
 					char name[RSMI_DEVICE_NAME_BUFFER_SIZE];
     				result = rsmi_dev_name_get(i, name, RSMI_DEVICE_NAME_BUFFER_SIZE);
@@ -2011,6 +2033,11 @@ namespace Gpu {
 
 			gpus.resize(gpus.size() + device_count);
 			gpu_names.resize(gpus.size() + device_count);
+			{
+				std::error_code ec;
+				auto path = std::filesystem::canonical(std::filesystem::path(gpu_path) / "device", ec);
+				if (not ec) gpus.back().pci_bus_id = path.filename().string();
+			}
 
 			if (gpu_device_name) {
 				gpu_names[Nvml::device_count + Rsmi::device_count + Asysfs::device_count] = string(gpu_device_name);
@@ -2187,6 +2214,9 @@ namespace Gpu {
 			gpus.resize(gpus.size() + device_count);
 			gpu_names.resize(Nvml::device_count + Rsmi::device_count + device_count);
 			for (uint32_t i = 0; i < device_count; ++i) {
+				std::error_code ec;
+				auto pci_path = std::filesystem::canonical(devices[i].device, ec);
+				if (not ec) gpus[Nvml::device_count + Rsmi::device_count + i].pci_bus_id = pci_path.filename().string();
 				gpu_names[Nvml::device_count + Rsmi::device_count + i] =
 					fmt::format("AMD GPU (1002:{:04x})", devices[i].pci_device_id);
 			}

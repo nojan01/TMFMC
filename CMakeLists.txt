@@ -56,9 +56,14 @@ add_library(libbtop OBJECT
   src/btop_shared.cpp
   src/btop_theme.cpp
   src/btop_tools.cpp
+  src/gpu_detail.cpp
 )
 
 target_link_libraries(btop libbtop)
+
+include(GNUInstallDirs)
+install(DIRECTORY collector/ DESTINATION ${CMAKE_INSTALL_DATADIR}/tmfmc/collector
+  PATTERN "__pycache__" EXCLUDE)
 
 if(BTOP_LTO)
   check_ipo_supported()

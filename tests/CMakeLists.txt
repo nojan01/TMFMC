@@ -18,3 +18,10 @@ target_link_libraries(btop_test libbtop_test)
 
 include(GoogleTest)
 gtest_discover_tests(btop_test)
+
+add_executable(gpu_detail_test gpu_detail_test.cpp)
+add_test(NAME gpu_detail COMMAND gpu_detail_test)
+find_package(Python3 3.11 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME gpu_collector COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gpu_collector_test.py)
+endif()

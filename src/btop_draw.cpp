@@ -1001,6 +1001,7 @@ namespace Cpu {
 		//? Gpu brief info
 		if (show_gpu) {
 			for (const auto i : gpu_slice) {
+				Input::mouse_mappings["gpu_detail:" + (gpus[i].pci_bus_id.empty() ? "select" : gpus[i].pci_bus_id)] = {b_y + cy + 1, b_x + 1, 1, 5};
 				out += Mv::to(b_y + ++cy, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU";
 				if (gpus.size() > 1) out += rjust(to_string(i), 1 + (gpus.size() > 9));
 				if (gpus[i].supported_functions.gpu_utilization) {
@@ -1115,6 +1116,7 @@ namespace Gpu {
 		//* Redraw elements not needed to be updated every cycle
 		if (redraw[index]) {
 			out += box[index];
+			Input::mouse_mappings["gpu_detail:" + (gpu.pci_bus_id.empty() ? "select" : gpu.pci_bus_id)] = {y, x + 4, 1, std::max(1, width - 8)};
 
 			int graph_low_height = single_graph ? 0 : b_height_vec[index] - graph_up_height;
 
@@ -2305,6 +2307,7 @@ namespace Draw {
 		if (Menu::active) Menu::redraw = true;
 
 		Input::mouse_mappings.clear();
+		Input::mouse_mappings["gpu_detail:"] = {Term::height + 1, int(shortcut_footer.find("g/G detail")) + 1, 1, 10};
 	#ifdef GPU_SUPPORT
 		Input::mouse_mappings["5"] = {Term::height + 1, int(shortcut_footer.find("5 gpu")) + 1, 1, 5};
 	#endif

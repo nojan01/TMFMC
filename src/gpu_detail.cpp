@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "gpu_detail.hpp"
+#include "btop_config.hpp"
+#include "btop_draw.hpp"
+#include "btop_input.hpp"
+#include "btop_log.hpp"
+#include "btop_theme.hpp"
+#include "btop_tools.hpp"
+
+#include <chrono>
+#include <filesystem>
+#include <fmt/format.h>
+#include <thread>
+#ifdef __linux__
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
+
+namespace GpuDetail {
+bool active = false;
+static Decoder decoder;
+static std::string selected, buffer, error;
+static int page = 0, mode = 0;
+static auto last_sample = std::chrono::steady_clock::now();
+#ifdef __linux__
+static pid_t child = -1;
+static int output_fd = -1, error_fd = -1;
+static std::string stderr_text;
+#endif
+
+void shutdown() {
+#ifdef __linux__
+	if (child > 0) {
+		kill(child, SIGTERM);
+		for (int i = 0; i < 20; ++i) {
+			auto waited = waitpid(child, nullptr, WNOHANG);
+			if (waited == child or (waited < 0 and errno == ECHILD)) { child = -1; break; }
+			std::this_thread::sleep_for(std::chrono::milliseconds(25));
+		}
+		if (child > 0) {
+			kill(child, SIGKILL);
+			while (waitpid(child, nullptr, 0) < 0 and errno == EINTR) {}
+		}
+	}
+	child = -1;
+	if (output_fd >= 0) close(output_fd);
+	if (error_fd >= 0) close(error_fd);
+	output_fd = error_fd = -1;
+#endif
+}
+
+static void start() {
+	error.clear(); buffer.clear(); decoder = Decoder{};
+#ifdef __linux__
+	stderr_text.clear();
+	// Absolute installed locations, plus a path relative to the build executable.
+	std::error_code ec;
+	auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+	std::vector<std::filesystem::path> candidates;
+	if (not ec and exe.is_absolute()) {
+		candidates.push_back(exe.parent_path().parent_path() / "collector/gpu_collector.py");
+		candidates.push_back(exe.parent_path().parent_path() / "share/tmfmc/collector/gpu_collector.py");
+	}
+	candidates.emplace_back("/usr/share/tmfmc/collector/gpu_collector.py");
+	std::string script;
+	for (const auto& path : candidates)
+		if (std::filesystem::is_regular_file(path, ec)) { script = path.string(); break; }
+	if (script.empty()) { error = "GPU collector missing. Install the complete TMFMC package."; return; }
+	int pipe_out[2], pipe_err[2];
+	if (pipe2(pipe_out, O_CLOEXEC) != 0) { error = "Cannot create collector output pipe."; return; }
+	if (pipe2(pipe_err, O_CLOEXEC) != 0) {
+		close(pipe_out[0]); close(pipe_out[1]); error = "Cannot create collector error pipe."; return;
+	}
+	posix_spawn_file_actions_t actions;
+	posix_spawn_file_actions_init(&actions);
+	posix_spawn_file_actions_adddup2(&actions, pipe_out[1], STDOUT_FILENO);
+	posix_spawn_file_actions_adddup2(&actions, pipe_err[1], STDERR_FILENO);
+	posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+	auto parent_pid = std::to_string(getpid());
+	const auto collector_python = std::filesystem::path(script).parent_path() / "python";
+	std::string python = std::filesystem::exists(collector_python) ? collector_python.string() : "/usr/bin/python3";
+	std::array<char*, 7> args{python.data(), const_cast<char*>("-I"),
+		const_cast<char*>("-u"), script.data(), const_cast<char*>("--parent-pid"), parent_pid.data(), nullptr};
+	int rc = posix_spawn(&child, args[0], &actions, nullptr, args.data(), environ);
+	posix_spawn_file_actions_destroy(&actions);
+	close(pipe_out[1]); close(pipe_err[1]);
+	if (rc != 0) {
+		close(pipe_out[0]); close(pipe_err[0]); child = -1;
+		error = "Cannot start Python (Python 3.11+ required).";
+		return;
+	}
+	output_fd = pipe_out[0]; error_fd = pipe_err[0];
+	if (fcntl(output_fd, F_SETFL, O_NONBLOCK) == -1 or fcntl(error_fd, F_SETFL, O_NONBLOCK) == -1) {
+		error = "Cannot configure nonblocking GPU collector pipes.";
+		shutdown();
+		return;
+	}
+	last_sample = std::chrono::steady_clock::now();
+#else
+	error = "GPUTaskman detail collector is currently available on Linux only.";
+#endif
+}
+
+void open(const std::string& id) {
+	shutdown();
+	active = true; selected = id; mode = page = 0;
+	start();
+}
+
+bool input(const std::string& key) {
+	if (key == "escape" or key == "g" or key == "G") {
+		active = false; shutdown(); return false;
+	}
+	if (key == "r") { shutdown(); start(); }
+	if (key == "c" or key == "i" or key == "p") {
+		mode = key == "c" ? 0 : key == "i" ? 1 : 2;
+		page = 0;
+	}
+	if (key == "left" or key == "mouse_scroll_up") page = std::max(0, page - 1);
+	if (key == "right" or key == "mouse_scroll_down") ++page;
+	if (key == "tab" or key == "shift_tab" or key == "backtab") {
+		std::vector<std::string> ids;
+		for (const auto& [id, _] : decoder.devices) ids.push_back(id);
+		if (not ids.empty()) {
+			auto it = std::find(ids.begin(), ids.end(), selected);
+			if (it == ids.end()) { selected = ids.front(); page = 0; return true; }
+			int index = int(it - ids.begin());
+			index = (index + int(ids.size()) + (key == "tab" ? 1 : -1)) % int(ids.size());
+			selected = ids[index]; page = 0;
+		}
+	}
+	if (key.starts_with("detail_device:")) { selected = key.substr(14); page = 0; }
+	return true;
+}
+
+static std::string safe_text(std::string text) {
+	for (auto& c : text) if (static_cast<unsigned char>(c) < 32 or static_cast<unsigned char>(c) >= 127) c = ' ';
+	return text;
+}
+
+static void poll() {
+#ifdef __linux__
+	if (child < 0) return;
+	char bytes[4096];
+	// Bound work per refresh; a driver/worker cannot freeze the terminal render loop.
+	for (int n = 0; n < 128; ++n) {
+		ssize_t count = read(output_fd, bytes, sizeof bytes);
+		if (count <= 0) break;
+		buffer.append(bytes, size_t(count));
+		size_t end;
+		while ((end = buffer.find('\n')) != std::string::npos) {
+			if (decoder.line(buffer.substr(0, end))) last_sample = std::chrono::steady_clock::now();
+			buffer.erase(0, end + 1);
+			if (decoder.invalid_frame) { error = "Invalid GPU collector frame."; shutdown(); return; }
+		}
+		if (buffer.size() > 8192) { error = "Invalid GPU collector frame."; shutdown(); return; }
+	}
+	for (int n = 0; n < 16; ++n) {
+		ssize_t count = read(error_fd, bytes, sizeof bytes);
+		if (count <= 0) break;
+		stderr_text.append(bytes, size_t(count));
+		if (stderr_text.size() > 2048) stderr_text.erase(0, stderr_text.size() - 2048);
+	}
+	int status = 0;
+	if (waitpid(child, &status, WNOHANG) == child) {
+		child = -1;
+		error = "GPU collector exited: " + safe_text(stderr_text);
+		Logger::warning("{}", error);
+		shutdown();
+	}
+#endif
+}
+
+std::string draw() {
+	using namespace Tools;
+	poll();
+	const int width = Term::width, height = Term::height;
+	if (width < 20 or height < 12)
+		return Term::clear + Mv::to(1, 1) + "Enlarge terminal. Esc Back.";
+	std::string out = Term::clear;
+	auto line = [&](int row, int col, const std::string& text, const std::string& color = "main_fg", int limit = -1) {
+		if (row < 1 or row > height or col < 1 or col > width) return;
+		int available = width - col + 1;
+		if (limit >= 0) available = std::min(available, limit);
+		out += Mv::to(row, col) + Theme::c(color) + uresize(text, size_t(available));
+	};
+	auto status_page = [&](const std::string& status) {
+		auto lines = wrap_text(status, size_t(width - 2));
+		const int per_page = height - 10;
+		const int pages = std::max(1, (int(lines.size()) + per_page - 1) / per_page);
+		page = std::clamp(page, 0, pages - 1);
+		for (int i = 0; i < per_page and page * per_page + i < int(lines.size()); ++i)
+			line(8 + i, 2, lines[page * per_page + i], "inactive_fg");
+		if (pages > 1) line(height - 2, 2, fmt::format("Status {}/{} | Left/Right Page", page + 1, pages), "hi_fg");
+	};
+	// This view owns mouse mappings until calcSizes restores the normal view.
+	Input::mouse_mappings.clear();
+	line(1, 2, "GPU detail / GPUTaskman 0.7.0", "title");
+	line(2, 2, "Tab GPU | c Charts | i Device | p Processes | <- -> Page | r Retry | Esc Back", "hi_fg");
+	if (not error.empty()) {
+		line(4, 2, error, "title");
+		line(6, 2, "Press r to retry. Check the error above. No automatic sudo.");
+		return out + Fx::reset;
+	}
+	const auto age = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - last_sample).count();
+	if (age > 5) {
+		line(4, 2, "Collector is not responding. Old readings are hidden; press r to retry.", "title");
+		return out + Fx::reset;
+	}
+	if (decoder.devices.empty()) {
+		line(4, 2, decoder.has_frame ? "Keine GPU fuer Messwerte erkannt." : "Reading GPU inventory...", "title");
+		if (decoder.has_frame)
+			line(6, 2, "Keine GPU vorhanden oder GPU / Treiber nicht unterstuetzt.");
+		status_page(decoder.status);
+		return out + Fx::reset;
+	}
+	if (selected.empty()) selected = decoder.devices.begin()->first;
+	auto it = decoder.devices.find(selected);
+	if (it == decoder.devices.end()) {
+		line(4, 2, "Selected GPU is not detected by the collector. Tab selects a detected GPU.", "title");
+		status_page(decoder.status);
+		return out + Fx::reset;
+	}
+	const auto& device = it->second;
+	line(4, 2, device.name + "  [" + device.id + "]  " + (device.present ? device.source : "OFFLINE"), "title");
+	const int selected_index = int(std::distance(decoder.devices.begin(), it));
+	const int slots = std::max(1, (width - 15) / 20);
+	const int first = (selected_index / slots) * slots;
+	line(3, 2, fmt::format("GPU {}/{}", selected_index + 1, decoder.devices.size()), "main_fg", 12);
+	int device_col = 15, index = 0;
+	for (const auto& [id, entry] : decoder.devices) {
+		if (index++ < first) continue;
+		if (index > first + slots or device_col >= width) break;
+		std::string label = "[" + id + (entry.present ? "]" : " offline]");
+		label = uresize(label, std::min(19, width - device_col));
+		line(3, device_col, label, id == selected ? "hi_fg" : "main_fg");
+		Input::mouse_mappings["detail_device:" + id] = {3, device_col, 1, int(ulen(label))};
+		device_col += 20;
+	}
+	bool permission = device.info.contains("permission_note");
+	for (const auto& [_, metric] : device.metrics)
+		permission = permission or metric.reason == "permission";
+	line(5, 2, permission
+		? "Hinweis: Einzelne Werte erfordern erhoehte Rechte (sudo)."
+		: "Read-only | n/a = unknown | No automatic sudo",
+		permission ? "title" : "inactive_fg");
+	std::vector<std::string> status_lines;
+	auto add_status = [&](const std::string& prefix, const std::string& status) {
+		if (status.empty()) return;
+		auto wrapped = wrap_text(prefix + status, size_t(width - 2));
+		status_lines.insert(status_lines.end(), wrapped.begin(), wrapped.end());
+	};
+	add_status("GPU: ", device.status);
+	add_status("Collector: ", decoder.status);
+	const int status_limit = std::min(4, std::max(1, height - 14));
+	const bool more_status = int(status_lines.size()) > status_limit;
+	const int visible_status = more_status ? status_limit - 1 : int(status_lines.size());
+	for (int i = 0; i < visible_status; ++i) line(6 + i, 2, status_lines[i], "inactive_fg");
+	if (more_status) line(6 + visible_status, 2, "Status: i Device", "hi_fg");
+	const int section_row = 6 + std::max(1, visible_status + int(more_status));
+	line(height, 2, "Esc Back | Tab Next GPU | Braille history: 1 sample/s, up to 300 samples", "inactive_fg");
+	if (not device.present and mode == 0) {
+		line(section_row + 1, 2, "GPU disconnected. History is retained; no current readings.", "title");
+		return out + Fx::reset;
+	}
+	if (mode == 0) {
+		const int graph_width = std::min(width - 15, 1000);
+		auto layout = chart_layout(height - 1 - section_row, int(metric_keys.size()), page);
+		if (layout.per_page == 0) {
+			line(section_row, 2, "Enlarge terminal for charts.", "title");
+			return out + Fx::reset;
+		}
+		page = layout.page;
+		const bool client_memory = device.info.contains("memory_note")
+			and device.info.at("memory_note").starts_with("Visible DRM client sum");
+		line(section_row, 2, fmt::format("Charts {}/{} | {}", page + 1, layout.pages, client_memory
+			? "Memory: visible client sum; capacity may be estimated, not device-wide VRAM."
+			: "GPU memory: % when capacity known, MiB otherwise"), "hi_fg");
+		static const std::array<std::string, 9> gradients{
+			"cpu", "used", "temp", "available", "upload", "free", "cached", "download", "upload"};
+		int row = section_row + 1;
+		for (int i = 0; i < int(layout.graph_heights.size()); ++i) {
+			const int graph_height = layout.graph_heights[i];
+			const int index = page * layout.per_page + i;
+			const auto& metric = device.metrics.at(metric_keys[index]);
+			std::string title = metric_names[index];
+			if (metric_keys[index] == "temp" and device.info.contains("temp_kind") and not device.info.at("temp_kind").empty())
+				title += " (" + device.info.at("temp_kind") + ")";
+			title += metric.value ? fmt::format("  {:.1f} {}", *metric.value, metric.unit)
+				: metric.reason == "permission" ? "  n/a - fehlende Berechtigung" : "  n/a - unavailable";
+			line(row, 2, title, "title");
+			double maximum = metric.unit == "%" ? 100.0 : metric.unit == "C" ? 120.0 : 1.0;
+			bool has_readings = false;
+			for (auto value : metric.history) has_readings = has_readings or value.has_value();
+			for (auto value : metric.history)
+				if (value and (*value > maximum or (metric.unit != "%" and metric.unit != "C")))
+					maximum = std::max(maximum, *value * 1.1);
+			const int graph_col = 13;
+			line(row + 1, 2, has_readings ? fmt::format("{:>9.4g} ", maximum) : "        - ", "inactive_fg");
+			line(row + 2 + graph_height / 2, 2, has_readings ? fmt::format("{:>9.4g} ", maximum / 2) : "        - ", "inactive_fg");
+			line(row + graph_height + 2, 2, has_readings ? "        0 " : "        - ", "inactive_fg");
+			line(row + 1, graph_col - 1, "┼" + std::string(graph_width, '-') + "┤", "inactive_fg");
+			for (int y = 0; y < graph_height; ++y)
+				line(row + 2 + y, graph_col - 1, y == graph_height / 2 ? "┼" : "│", "inactive_fg");
+			line(row + graph_height + 2, graph_col - 1, "┼" + std::string(graph_width, '-') + "┤", "inactive_fg");
+			auto graph = braille(metric.history, graph_width, graph_height, maximum);
+			for (int y = 0; y < graph_height; ++y) {
+				std::string plot = Mv::to(row + 2 + y, graph_col);
+				bool trace_color = false;
+				const auto& graph_color = Theme::g(gradients[index]).at(100 - y * 100 / graph_height);
+				plot += Theme::c("inactive_fg");
+				for (int x = 0; x < graph_width; ++x) {
+					const auto cell = graph[y].substr(size_t(x) * 3, 3);
+					const bool has_trace = cell != utf8_braille(0);
+					if (has_trace != trace_color) {
+						plot += has_trace ? graph_color : Theme::c("inactive_fg");
+						trace_color = has_trace;
+					}
+					plot += has_trace ? cell : (y == graph_height / 2 ? (x % 20 == 0 ? "+" : "·")
+						: (x % 20 == 0 ? "┊" : " "));
+				}
+				out += plot;
+			}
+			line(row + graph_height + 3, graph_col, fmt::format("-{} samples", graph_width * 2 - 1), "inactive_fg");
+			line(row + graph_height + 3, graph_col + graph_width - 3, "now", "inactive_fg");
+			row += graph_height + 4;
+		}
+	} else {
+		std::vector<std::string> lines;
+		auto append_wrapped = [&](const std::string& text) {
+			auto wrapped = wrap_text(text, size_t(width - 2));
+			lines.insert(lines.end(), wrapped.begin(), wrapped.end());
+		};
+		if (mode == 1) {
+			append_wrapped("Device / counter provenance (n/a means not supplied by the backend)");
+			if (not device.status.empty()) append_wrapped("GPU status: " + device.status);
+			if (not decoder.status.empty()) append_wrapped("Collector status: " + decoder.status);
+			for (const auto& [key, value] : device.info) append_wrapped(key + ": " + value);
+		} else {
+			lines.push_back("PID       Process                   Measured VRAM MiB / engines");
+			lines.push_back("Not a complete device-memory total. Uninspectable processes remain unknown.");
+			for (const auto& process : device.processes) {
+				auto memory = numeric(process.memory);
+				lines.push_back(fmt::format("{:<9} {:<25} {}  {}", process.pid,
+					process.name.substr(0, 24), memory ? fmt::format("{:.1f}", *memory / 1048576) : "n/a", process.engines));
+			}
+			if (device.processes.empty()) lines.push_back("No readable GPU processes reported.");
+		}
+		int per_page = std::max(1, height - section_row - 2), pages = std::max(1, (int(lines.size()) + per_page - 1) / per_page);
+		page = std::clamp(page, 0, pages - 1);
+		line(section_row, 2, fmt::format("Page {}/{}", page + 1, pages), "hi_fg");
+		for (int i = 0; i < per_page and page * per_page + i < int(lines.size()); ++i)
+			line(section_row + 1 + i, 2, lines[page * per_page + i]);
+	}
+	return out + Fx::reset;
+}
+}

@@ -153,6 +153,7 @@ namespace Gpu {
 
 	//* Per-device container for GPU info
 	struct gpu_info {
+		string pci_bus_id;
 		std::unordered_map<string, deque<long long>> gpu_percent = {
 			{"gpu-totals", {}},
 			{"gpu-vram-totals", {}},

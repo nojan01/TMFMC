@@ -193,11 +193,14 @@ namespace Menu {
 		{"4", "Toggle PROC box."},
 		#ifdef GPU_SUPPORT
 		{"5-9, 0", "Toggle individual GPU boxes for GPU 0-4 and GPU 5 (key 0)."},
-		{"5 (Intel GPU)", "If Intel GPU counters need elevated permissions, start btop with sudo to enable the GPU box."},
+		{"5 (Intel GPU)", "Some native Intel counters need elevated permissions. g/G shows readable values and permission hints."},
 		{"y / Y", "Previous / next GPU page in GPU-only view or CPU box."},
 		{"", "GPU-only view shows up to four GPUs per page. CPU summary needs GPU info Auto or On."},
 		{"", "Auto omits GPUs already shown in their own box. On includes them."},
 		#endif
+		{"g / G (Linux)", "GPU details: click a GPU label/title or press g/G; no automatic sudo."},
+		{"GPU details", "Tab/Shift+Tab selects GPU; c charts, i device, p processes; left/right pages; Esc back."},
+		{"Vim mode", "Use Home/End for the first/last process; g/G opens GPU details."},
 		{"v / V", "Previous / next CPU page in the current view. Show CPU with 1."},
 #ifdef __linux__
 		{"Shift + t", "Switch between logical CPU threads and physical cores."},
@@ -1143,7 +1146,7 @@ namespace Menu {
 		if (redraw) {
 			vector<string> cont_vec = gpu_unavailable ? vector<string>{
 				"Keine GPU-Messwerte verfügbar.",
-				"Intel: ggf. TMFMC mit sudo starten."
+				"GPU-Details und Rechtehinweise: Taste G."
 			} : vector<string>{
 				Fx::b + Theme::g("used")[100] + "Error:" + Theme::c("main_fg") + Fx::ub,
 				"Terminal size too small to" + Fx::reset,
@@ -1958,6 +1961,9 @@ static int optionsMenu(const string& key) {
 				"Mark changes and retain applicable notices.",
 				"The upstream name identifies the origin.",
 				"The license grants no trademark rights.",
+				"GPU telemetry: gputaskman 0.7.0",
+				"Copyright 2026 Scott Hanselman (MIT License)",
+				"github.com/shanselman/gputaskman",
 				"Full license and third-party notices:",
 				"/usr/share/doc/tmfmc/"
 			};

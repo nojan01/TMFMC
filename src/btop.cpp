@@ -65,6 +65,7 @@ tab-size = 4
 #include "btop_config.hpp"
 #include "btop_draw.hpp"
 #include "btop_input.hpp"
+#include "gpu_detail.hpp"
 #include "btop_log.hpp"
 #include "btop_menu.hpp"
 #include "btop_shared.hpp"
@@ -95,7 +96,7 @@ namespace Global {
 		{"#12aabd", "  █    █   █  █      █   █   ████"},
 		{"#12aabd", "                                 "},
 	};
-	const string Version = "1.0.8";
+	const string Version = "1.0.9";
 
 	int coreCount;
 	string overlay;
@@ -226,6 +227,7 @@ void clean_quit(int sig) {
 	#endif
 	}
 
+	GpuDetail::shutdown();
 #ifdef GPU_SUPPORT
 	Gpu::Nvml::shutdown();
 	Gpu::Rsmi::shutdown();
@@ -507,6 +509,9 @@ namespace Runner {
 
 			//* Run collection and draw functions for all boxes
 			try {
+				if (GpuDetail::active) {
+					if (not pause_output) output += GpuDetail::draw();
+				} else {
 #if defined(GPU_SUPPORT)
 				//? GPU data collection
 				const bool gpu_in_cpu_panel = Gpu::gpu_names.size() > 0 and (
@@ -640,7 +645,7 @@ namespace Runner {
 						throw std::runtime_error("Proc:: -> " + string{e.what()});
 					}
 				}
-
+				}
 			}
 			catch (const std::exception& e) {
 				Global::exit_error_msg = fmt::format("Exception in runner thread -> {}", e.what());
@@ -658,7 +663,7 @@ namespace Runner {
 				redraw = false;
 			}
 
-			if (not pause_output) output += conf.clock;
+			if (not pause_output and not GpuDetail::active) output += conf.clock;
 			if (not conf.overlay.empty() and not conf.background_update) pause_output = true;
 			if (output.empty() and not pause_output) {
 				if (empty_bg.empty()) {
@@ -690,7 +695,7 @@ namespace Runner {
 			}
 
 			//! DEBUG stats -->
-			if (Global::debug and not Menu::active) {
+			if (Global::debug and not Menu::active and not GpuDetail::active) {
 				output += fmt::format("{pre}{box:5.5} {collect:>12.12} {draw:>12.12}{post}",
 					"pre"_a = debug_bg + Theme::c("title") + Fx::b,
 					"box"_a = "box", "collect"_a = "collect", "draw"_a = "draw",
@@ -716,12 +721,15 @@ namespace Runner {
 
             // Local UI change (c) 2026 Norbert Jander: persistent keyboard hints.
             if (not pause_output and conf.overlay.empty()) {
-                const auto hints = Draw::shortcut_footer.substr(0, Term::width);
+                const string hint_text = GpuDetail::active
+					? string{"Esc Back | Tab GPU | c Charts | i Device | p Processes | <- -> Page | r Retry | q Quit"}
+					: string{Draw::shortcut_footer};
+                const auto hints = hint_text.substr(0, Term::width);
                 output += Mv::to(Term::height + 1, 1) + Theme::c("main_bg") + Theme::c("main_fg");
                 for (size_t start = 0; start < hints.size();) {
                     const auto end = hints.find(' ', start);
                     const auto word = hints.substr(start, end - start);
-                    const bool shortcut = is_in(word, "1", "v/V", "T", "2", "3", "4", "5", "y/Y", "d", "p/P", "?", "q");
+                    const bool shortcut = is_in(word, "1", "v/V", "T", "2", "3", "4", "5", "g/G", "y/Y", "d", "p/P", "?", "q");
                     if (shortcut) output += Theme::c("hi_fg") + Fx::b;
                     output += word;
                     if (shortcut) output += Fx::ub + Theme::c("main_fg");
