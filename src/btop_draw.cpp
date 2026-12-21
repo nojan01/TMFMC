@@ -136,6 +136,24 @@ namespace Symbols {
 
 namespace Draw {
 
+	string shortcut_hints(std::string_view text, const string& color) {
+		const auto& normal = Theme::c(color);
+		string result = normal;
+		while (not text.empty()) {
+			const auto end = text.find(' ');
+			const auto word = text.substr(0, end);
+			const bool shortcut = is_in(word, "1", "v/V", "T", "2", "3", "4", "5", "g/G", "y/Y", "d", "p/P", "?", "q",
+				"Esc", "Tab", "c", "i", "p", "<-", "->", "r");
+			if (shortcut) result += Theme::c("hi_fg") + Fx::b;
+			result += word;
+			if (shortcut) result += Fx::ub + normal;
+			if (end == std::string_view::npos) break;
+			result += ' ';
+			text.remove_prefix(end + 1);
+		}
+		return result;
+	}
+
 	string banner_gen(int y, int x, bool centered, bool redraw) {
 		static string banner;
 		static size_t width = 0;

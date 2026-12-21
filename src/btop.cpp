@@ -96,7 +96,7 @@ namespace Global {
 		{"#12aabd", "  █    █   █  █      █   █   ████"},
 		{"#12aabd", "                                 "},
 	};
-	const string Version = "1.0.12";
+	const string Version = "1.0.13";
 
 	int coreCount;
 	string overlay;
@@ -734,18 +734,7 @@ namespace Runner {
 					? string{"Esc Back | Tab GPU | c Charts | i Device | p Processes | <- -> Page | r Retry | q Quit"}
 					: string{Draw::shortcut_footer};
                 const auto hints = hint_text.substr(0, Term::width);
-                output += Mv::to(Term::height + 1, 1) + Theme::c("main_bg") + Theme::c("main_fg");
-                for (size_t start = 0; start < hints.size();) {
-                    const auto end = hints.find(' ', start);
-                    const auto word = hints.substr(start, end - start);
-                    const bool shortcut = is_in(word, "1", "v/V", "T", "2", "3", "4", "5", "g/G", "y/Y", "d", "p/P", "?", "q");
-                    if (shortcut) output += Theme::c("hi_fg") + Fx::b;
-                    output += word;
-                    if (shortcut) output += Fx::ub + Theme::c("main_fg");
-                    if (end == std::string_view::npos) break;
-                    output += ' ';
-                    start = end + 1;
-                }
+                output += Mv::to(Term::height + 1, 1) + Theme::c("main_bg") + Draw::shortcut_hints(hints);
                 output += string(Term::width - hints.size(), ' ') + Fx::reset;
             }
 

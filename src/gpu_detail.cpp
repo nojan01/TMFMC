@@ -227,6 +227,11 @@ std::string draw(bool redraw) {
 		line(1, 1, "Enlarge terminal. Esc Back.");
 		return finish();
 	}
+	auto hints = [&](int row, std::string_view text, const std::string& color = "main_fg") {
+		// Clip the ASCII labels before adding terminal color sequences.
+		const auto visible = text.substr(0, width - 1);
+		rows[row - 1].append(2, Draw::shortcut_hints(visible, color), int(visible.size()));
+	};
 	auto status_page = [&](const std::string& status) {
 		auto lines = wrap_text(status, size_t(width - 2));
 		const int per_page = height - 10;
@@ -237,7 +242,7 @@ std::string draw(bool redraw) {
 		if (pages > 1) line(height - 2, 2, fmt::format("Status {}/{} | Left/Right Page", page + 1, pages), "hi_fg");
 	};
 	line(1, 2, "GPU detail / GPUTaskman 0.8.0", "title");
-	line(2, 2, "Tab GPU | c Charts | i Device | p Processes | <- -> Page | r Retry | Esc Back", "hi_fg");
+	hints(2, "Tab GPU | c Charts | i Device | p Processes | <- -> Page | r Retry | Esc Back");
 	if (not error.empty()) {
 		line(4, 2, error, "title");
 		line(6, 2, "Press r to retry. Check the error above. No automatic sudo.");
@@ -301,7 +306,9 @@ std::string draw(bool redraw) {
 	for (int i = 0; i < visible_status; ++i) line(6 + i, 2, status_lines[i], "inactive_fg");
 	if (more_status) line(6 + visible_status, 2, "Status: i Device", "hi_fg");
 	const int section_row = 6 + std::max(1, visible_status + int(more_status));
-	line(height, 2, "Esc Back | Tab Next GPU | Braille history: 1 sample/s, up to 300 samples", "inactive_fg");
+	constexpr std::string_view navigation = "Esc Back | Tab Next GPU | ";
+	hints(height, navigation, "inactive_fg");
+	line(height, 2 + int(navigation.size()), "Braille history: 1 sample/s, up to 300 samples", "inactive_fg");
 	if (not device.present) {
 		line(section_row + 1, 2, "GPU disconnected. History is retained; no current readings.", "title");
 		return finish();

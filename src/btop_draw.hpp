@@ -68,6 +68,8 @@ namespace Symbols {
 
 namespace Draw {
 
+	string shortcut_hints(std::string_view text, const string& color = "main_fg");
+
 	inline constexpr std::string_view shortcut_footer =
 		"1 cpu v/V page T view  2 mem 3 net 4 proc 5 gpu g/G detail y/Y gpus d disk p/P preset ? q quit";
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-version=1.0.12-1
+version=1.0.13-1
 binary=${1:-bin/btop}
 if [[ $# == 0 && ! -x "$binary" && -x build/btop ]]; then
     binary=build/btop

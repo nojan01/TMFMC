@@ -725,3 +725,7 @@ Fixed incorrect used and available memory for OSX | | 4461a43
 ## v1.0.12
 
 - Update the Linux GPU telemetry backends to gputaskman 0.8.0, including improved NVIDIA container PID handling. Preserve TMFMC discovery diagnostics.
+
+## v1.0.13
+
+- Highlight GPU detail shortcuts in bold using the dashboard shortcut color in the header and both bottom rows.
