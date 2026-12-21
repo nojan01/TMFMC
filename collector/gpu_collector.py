@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Read-only Linux adapter for the MIT gputaskman 0.7.0 telemetry backends."""
+"""Read-only Linux adapter for the MIT gputaskman 0.8.0 telemetry backends."""
 from __future__ import annotations
 
 import argparse

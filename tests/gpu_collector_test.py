@@ -16,6 +16,16 @@ spec.loader.exec_module(collector)
 
 
 class AdapterTests(unittest.TestCase):
+    def test_container_requires_evidence_for_all_nvml_pids(self):
+        from gputaskman import linux
+
+        with patch.object(linux, "has_cuda", side_effect=lambda pid: pid == 41):
+            local = linux._nvml_pids_are_local
+            self.assertTrue(local({41, 42}, {41}, {41, 42}, 99))
+            self.assertFalse(local({41, 42}, {41}, {41}, 99))
+            self.assertFalse(local({41, 42}, {41, 42}, {41, 42}, 99))
+            self.assertFalse(local({41, 42}, {41}, {41, 42}, 42))
+
     def test_partial_utf8_in_process_name(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

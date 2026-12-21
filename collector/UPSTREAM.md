@@ -1,13 +1,13 @@
 # GPU telemetry subset
 
-Source: https://github.com/shanselman/gputaskman/tree/v0.7.0
-Commit: `5c93b29219fb55e7ed397a8fce4f36e36e6e62fa`
+Source: https://github.com/shanselman/gputaskman/tree/v0.8.0
+Commit: `214eb9303f60e5474348d2c56edc645befc524ce`
 License: MIT, copyright Scott Hanselman; see `vendor/LICENSE-gputaskman`.
 
 The files in `vendor/gputaskman/` provide Linux NVML, DRM/sysfs/perf telemetry
 and the data types they import. TMFMC adds per-index handle error reporting in
 `nvml.py` and an option to skip the unbundled WSL AMD SMI backend in `linux.py`.
-The other files are unmodified. `dxgi.py` and `pdh.py`
+The upstream Grace C2C module is included because LinuxCounters references it. Its import is deferred until the optional topology query so the existing collector does not require psutil. The other files are unmodified. `dxgi.py` and `pdh.py`
 are included for their shared adapter/process types, not to query Windows.
 No Qt, Textual, stress tests, model inspection, local server probes or recordings
 are included. The adapter `gpu_collector.py` emits only read-only device and

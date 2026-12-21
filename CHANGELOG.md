@@ -721,3 +721,7 @@ Fixed incorrect used and available memory for OSX | | 4461a43
 ## v1.0.0
 
 * First release for Linux
+
+## v1.0.12
+
+- Update the Linux GPU telemetry backends to gputaskman 0.8.0, including improved NVIDIA container PID handling. Preserve TMFMC discovery diagnostics.

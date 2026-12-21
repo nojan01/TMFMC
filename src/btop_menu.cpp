@@ -1961,7 +1961,7 @@ static int optionsMenu(const string& key) {
 				"Mark changes and retain applicable notices.",
 				"The upstream name identifies the origin.",
 				"The license grants no trademark rights.",
-				"GPU telemetry: gputaskman 0.7.0",
+				"GPU telemetry: gputaskman 0.8.0",
 				"Copyright 2026 Scott Hanselman (MIT License)",
 				"github.com/shanselman/gputaskman",
 				"Full license and third-party notices:",

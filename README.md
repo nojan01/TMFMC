@@ -8,7 +8,7 @@ Terminal monitor for many-core and multi-GPU servers. Based on
 - Press `5` or click `5 gpu` to toggle the GPU view. GPU detection depends on the driver and available metrics.
 - Click a GPU label/panel title or press `g` / `G` for GPUTaskman GPU details.
   In Vim mode, use Home/End instead of `g` / `G` to navigate the process list.
-  The read-only Linux collector uses the relevant upstream 0.7.0 telemetry
+  The read-only Linux collector uses the relevant upstream 0.8.0 telemetry
   modules, not Qt or the full GPUTaskman application. Use Tab/Shift+Tab to
   select a GPU (or click its PCI address), `c` for charts, `i` for device/provenance, `p` for GPU processes,
   left/right for pages, and Esc to return.
@@ -38,7 +38,7 @@ Terminal monitor for many-core and multi-GPU servers. Based on
 - Open **License** from the main menu for attribution and licensing information,
   including Scott Hanselman's MIT-licensed gputaskman telemetry.
 
-Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.11-1_amd64.deb` and launch with `tmfmc`.
+Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.12-1_amd64.deb` and launch with `tmfmc`.
 Configuration is stored in `${XDG_CONFIG_HOME:-~/.config}/tmfmc/tmfmc.conf`.
 CPU, GPU, memory and network graphs use Braille by default. The xterm desktop launcher uses the bundled FreeMono font at 13 points in UTF-8 mode and requests an initial size of 112 columns × 34 rows. For other terminal emulators, select a monospace font with Braille coverage.
 The GPU Taskmanager color scheme is used for new configurations.

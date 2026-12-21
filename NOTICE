@@ -6,7 +6,7 @@ The GPU Taskmanager theme is licensed under MIT. See themes/LICENSE-GPU-Taskmana
 Bundled third-party components retain their own notices and licenses.
 
 The optional GPU detail collector includes adapted Linux telemetry modules
-from gputaskman 0.7.0, copyright Scott Hanselman, licensed under MIT.
+from gputaskman 0.8.0, copyright Scott Hanselman, licensed under MIT.
 See collector/UPSTREAM.md and collector/vendor/LICENSE-gputaskman.
 
 The unmodified FreeMono font has separate licensing and source information in
