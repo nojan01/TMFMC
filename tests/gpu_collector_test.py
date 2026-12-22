@@ -113,6 +113,28 @@ class AdapterTests(unittest.TestCase):
         for value in (True, float("nan"), float("inf"), -1, 10 ** 400, None):
             self.assertEqual(collector.number(value), "?")
 
+    def test_optional_nvml_fields_do_not_mask_other_errors(self):
+        with patch.object(collector.nvml, "N", None):
+            reader = collector.Nvidia()
+        def query(name, code):
+            def call():
+                error = RuntimeError("NVML")
+                error.value = code
+                raise error
+            call.__name__ = name
+            return reader._read(call)
+        for name in ("nvmlDeviceGetDriverModel", "nvmlDeviceGetFanSpeed",
+                     "nvmlDeviceGetTemperature", "nvmlDeviceGetPowerUsage",
+                     "nvmlDeviceGetEncoderUtilization", "nvmlDeviceGetClockInfo"):
+            self.assertIsNone(query(name, 3))
+        self.assertFalse(reader.failures)
+        query("nvmlDeviceGetTemperature", 999)
+        query("nvmlDeviceGetFanSpeed", 4)
+        query("nvmlDeviceGetDriverModel", 15)
+        self.assertEqual(len(reader.failures), 3)
+        self.assertIn("nvmlDeviceGetFanSpeed", reader.denied)
+        self.assertTrue(reader.needs_reset)
+
     def test_query_permission_does_not_bleed_into_other_clocks(self):
         class NoPermission(Exception):
             value = 4

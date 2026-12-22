@@ -7,6 +7,10 @@ trap 'rm -rf "$tmp"' EXIT
 cc -shared -fPIC -x c -o "$tmp/libnvidia-ml.so.1" - <<'C'
 #include <stdint.h>
 int nvmlInitWithFlags(unsigned flags) { return 0; }
+int nvmlDeviceGetDriverModel_v2(void *h, unsigned *current, unsigned *pending) { return 3; }
+int nvmlDeviceGetFanSpeed(void *h, unsigned *speed) { if ((uintptr_t)h <= 4) return 3; *speed=40; return 0; }
+int nvmlDeviceGetEncoderUtilization(void *h, unsigned *u, unsigned *period) { return 3; }
+int nvmlDeviceGetClockInfo(void *h, unsigned type, unsigned *clock) { return 3; }
 int nvmlShutdown(void) { return 0; }
 int nvmlDeviceGetCount_v2(unsigned *count) { *count=8; return 0; }
 int nvmlDeviceGetHandleByIndex_v2(unsigned i, void **h) { *h=(void*)(uintptr_t)(i+1); return 0; }
@@ -27,7 +31,14 @@ assert gpu.nvml.N and gpu.nvml.N is linux.N
 assert Path(linux.N.__file__) == Path(sys.argv[1]) / "vendor/pynvml.py"
 api = gpu.Nvidia()
 assert api.ok, api.init_error
-samples = api.sample()
+samples = []
+for index, handle in api.handles:
+    device, denied = api.one(index, handle)
+    assert device.fan == (None if index < 4 else 40) and not device.driver_model
+    assert not denied
+    assert not any("NVMLError_NotSupported" in e for e in api.failures), sorted(
+        e for e in api.failures if "NVMLError_NotSupported" in e)
+    samples.append(device)
 assert [d.util_gpu for d in samples] == list(range(51,59))
 assert all(d.temp == 62 and d.power_w == 321 and d.mem_used == 3<<30 for d in samples)
 api.close()

@@ -140,6 +140,10 @@ class Nvidia(nvml.Nvml):
             try:
                 return fn(*values)
             except Exception as error:
+                # Optional NVML fields can be absent on server cards. Keep their
+                # unknown values without turning them into a GPU-wide error.
+                if getattr(error, "value", None) == 3:  # NVML_ERROR_NOT_SUPPORTED
+                    return default
                 self.failures.add(f"{fn.__name__}: {type(error).__name__}: {error}")
                 if getattr(error, "value", None) == 4:  # NVML_ERROR_NO_PERMISSION
                     # The same API also queries memory/video clocks.
