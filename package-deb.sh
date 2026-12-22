@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-version=1.0.13-1
+version=1.0.14-1
 binary=${1:-bin/btop}
 if [[ $# == 0 && ! -x "$binary" && -x build/btop ]]; then
     binary=build/btop
@@ -24,6 +24,7 @@ fi
 install -d "$stage/usr/share/tmfmc/collector/vendor/gputaskman"
 install -m644 collector/*.py collector/*.md collector/requirements.txt "$stage/usr/share/tmfmc/collector/"
 install -m644 collector/vendor/gputaskman/*.py "$stage/usr/share/tmfmc/collector/vendor/gputaskman/"
+install -m644 collector/vendor/pynvml.py "$stage/usr/share/tmfmc/collector/vendor/"
 install -m644 collector/vendor/LICENSE-gputaskman "$stage/usr/share/tmfmc/collector/vendor/"
 install -d "$doc" "$themes" "$stage/DEBIAN"
 install -m644 LICENSE NOTICE NOTICE-UPSTREAM.txt README.md themes/LICENSE-GPU-Taskmanager.txt "$doc"
@@ -43,7 +44,6 @@ Priority: optional
 Architecture: amd64
 Maintainer: Norbert Jander <36399468+nojan01@users.noreply.github.com>
 Depends: libc6 (>= 2.38), libgcc-s1 (>= 3.0), libstdc++6 (>= 14), xterm, python3 (>= 3.11)
-Suggests: python3-pynvml (>= 12.0.0)
 Description: Terminal monitor for many-core and multi-GPU servers
  Displays CPU cores, GPU telemetry, memory, storage, network and processes.
 CONTROL

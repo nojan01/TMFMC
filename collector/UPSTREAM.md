@@ -21,3 +21,6 @@ Python 3.11+ is required; NVIDIA additionally uses `nvidia-ml-py`. Missing
 dependencies are reported in the detail view. TMFMC never invokes sudo or pkexec.
 Permission failures refer to the specific query, not the GPU model. Process
 inspection is budgeted; missing/uninspectable processes are explicitly reported.
+
+The collector includes NVIDIA nvidia-ml-py 13.615.71 (BSD-3-Clause).
+Copyright and license are reproduced in collector/vendor/pynvml.py.

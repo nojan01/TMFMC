@@ -38,16 +38,16 @@ Terminal monitor for many-core and multi-GPU servers. Based on
 - Open **License** from the main menu for attribution and licensing information,
   including Scott Hanselman's MIT-licensed gputaskman telemetry.
 
-Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.13-1_amd64.deb` and launch with `tmfmc`.
+Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.14-1_amd64.deb` and launch with `tmfmc`.
 Configuration is stored in `${XDG_CONFIG_HOME:-~/.config}/tmfmc/tmfmc.conf`.
 CPU, GPU, memory and network graphs use Braille by default. The xterm desktop launcher uses the bundled FreeMono font at 13 points in UTF-8 mode and requests an initial size of 112 columns × 34 rows. For other terminal emulators, select a monospace font with Braille coverage.
 The GPU Taskmanager color scheme is used for new configurations.
 
 Build on Linux with GCC 14, make and pkg-config.
-GPU details additionally require Python 3.11+ and, for NVIDIA, `nvidia-ml-py`
-(`python3-pynvml` on Debian/Ubuntu), which is an optional package suggestion
-and must be installed separately for NVIDIA telemetry. Driver libraries are
-supplied by the system; the Debian package does not install a GPU driver.
+GPU details use Python 3.11+. The DEB, RPM and portable packages include
+NVIDIA's Python binding nvidia-ml-py 13.615.71 in the private collector directory.
+No extra pip installation is required. The host must provide the NVIDIA
+driver and libnvidia-ml.so.1. The portable archive includes a Python fallback.
 Installations with an older system Python can provide a `collector/python`
 symlink to a compatible interpreter without changing the system default.
 On WSL the bundled collector supports NVIDIA through NVML only. AMD SMI
