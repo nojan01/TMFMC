@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 %global _build_id_links none
 Name: tmfmc
-Version: 1.0.15
+Version: 1.0.16
 Release: 1
 Summary: Terminal monitor for many-core and multi-GPU servers
 License: BSD-3-Clause AND Apache-2.0 AND MIT AND (GPL-3.0-or-later WITH Font-exception-2.0)

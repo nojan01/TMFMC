@@ -308,13 +308,13 @@ std::string draw(bool redraw) {
 	const int section_row = 6 + std::max(1, visible_status + int(more_status));
 	constexpr std::string_view navigation = "Esc Back | Tab Next GPU | ";
 	hints(height, navigation, "inactive_fg");
-	line(height, 2 + int(navigation.size()), "Braille history: 1 sample/s, up to 300 samples", "inactive_fg");
+	line(height, 2 + int(navigation.size()), fmt::format("Braille history: 1 sample/s, up to {} samples", history_limit), "inactive_fg");
 	if (not device.present) {
 		line(section_row + 1, 2, "GPU disconnected. History is retained; no current readings.", "title");
 		return finish();
 	}
 	if (mode == 0) {
-		const int graph_width = std::min(width - 15, 1000);
+		const int graph_width = std::min(width - 15, max_graph_width);
 		auto layout = chart_layout(height - 1 - section_row, int(metric_keys.size()), page);
 		if (layout.per_page == 0) {
 			line(section_row, 2, "Enlarge terminal for charts.", "title");
@@ -370,7 +370,7 @@ std::string draw(bool redraw) {
 				}
 				rows[row + 1 + y].append(graph_col, plot, graph_width);
 			}
-			line(row + graph_height + 3, graph_col, fmt::format("-{} samples", graph_width * 2 - 1), "inactive_fg", graph_width - 3);
+			line(row + graph_height + 3, graph_col, fmt::format("-{} samples", std::max<size_t>(1, std::min(metric.history.size(), size_t(graph_width * 2))) - 1), "inactive_fg", graph_width - 3);
 			line(row + graph_height + 3, graph_col + graph_width - 3, "now", "inactive_fg");
 			row += graph_height + 4;
 		}

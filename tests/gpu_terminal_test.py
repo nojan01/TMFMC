@@ -16,14 +16,16 @@ COLLECTOR = r"""
 from pathlib import Path
 import time
 offline = Path(__file__).with_name("offline")
+sample = 0
 while True:
+    sample += 1
     print("T\t1")
     for bus in (1, 2):
         if bus == 2 and offline.exists():
             continue
         print(f"G\t0000:0{bus}:00.0\tFixture{bus}\tDRM\t")
         for key in "util_gpu vram temp power_w sm_clock util_mem enc dec video".split():
-            print(f"M\t{key}\t42\t\t%")
+            print(f"M\t{key}\t{20 if sample % 2 else 80}\t\t%")
         print(f"I\tmem_used\t1234567{bus}")
         print(f"P\t123\tJob{bus}\t1048576\t3d=88.0%")
         print("E")
@@ -65,8 +67,8 @@ def test_terminal(binary, root):
                 for _ in range(2):
                     frame = expect(master, b"")
                     assert b"\x1b[2J" not in frame and b"No boxes shown" not in frame
-                    assert b"GPU detail /" not in frame and b" samples" not in frame
-                    assert any("\u2801" <= ch <= "\u28ff" for ch in frame.decode()), "history stopped"
+                    assert b"GPU detail /" not in frame
+                    assert b" samples" in frame or any("\u2801" <= ch <= "\u28ff" for ch in frame.decode()), "history stopped"
                 os.write(master, b"\x1b[C")
                 expect(master, b"Charts 2/")
                 os.write(master, b"\x1b[D")

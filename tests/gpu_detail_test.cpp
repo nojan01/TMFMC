@@ -84,12 +84,12 @@ int main() {
 		"disconnected devices must be marked offline");
 	check(not decoder.devices.at("0000:02:00.0").metrics.at("temp").value,
 		"offline values must not remain current");
-	for (int i = 0; i < 310; ++i) {
+	for (int i = 0; i < int(history_limit) + 10; ++i) {
 		decoder.line("T\t1");
 		device(decoder, "0000:01:00.0", "7", "MiB");
 		decoder.line("Z");
 	}
-	check(decoder.devices.at("0000:01:00.0").metrics.at("temp").history.size() == 300,
+	check(decoder.devices.at("0000:01:00.0").metrics.at("temp").history.size() == history_limit,
 		"history must be bounded");
 	decoder.line("T\t1");
 	decoder.line("G\tbad\tGPU\ttest\t");
@@ -133,14 +133,18 @@ int main() {
 		std::setlocale(LC_NUMERIC, "C");
 	}
 	auto graph = braille({0, {}, 100}, 2, 1, 100);
-	check(graph.size() == 1 and graph[0] == utf8_braille(128) + utf8_braille(184),
+	check(graph.size() == 1 and graph[0] == utf8_braille(192) + utf8_braille(184),
 		"Braille must retain zero, a missing sample gap, and maximum");
+	auto wide = braille({100, {}, 100}, 350, 1, 100);
+	check(wide[0].size() == 1050 and wide[0].starts_with(utf8_braille(255))
+		and wide[0].ends_with(utf8_braille(255)) and wide[0].find(utf8_braille(0)) != std::string::npos,
+		"wide charts fill the terminal and preserve unavailable measurements");
 	auto rising = braille({0, 100}, 1, 2, 100);
 	check(rising[0] == utf8_braille(184) and rising[1] == utf8_braille(248),
 		"readings must fill the graph from the baseline");
 	auto flat = braille({40, {}, 40}, 3, 2, 100);
 	check(flat[0] == utf8_braille(0) + utf8_braille(0) + utf8_braille(0)
-		and flat[1] == utf8_braille(0) + utf8_braille(184) + utf8_braille(184),
+		and flat[1] == utf8_braille(255) + utf8_braille(0) + utf8_braille(255),
 		"filled values must stop at their height and preserve missing samples");
 	check(braille({}, 0, 1, 100).empty(), "empty geometry must be safe");
 	check(chart_layout(6, 9, 0).per_page == 0, "too little space must not show a chart");

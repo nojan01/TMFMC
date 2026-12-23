@@ -29,6 +29,9 @@ struct Device {
 	std::vector<Process> processes;
 };
 
+inline constexpr int max_graph_width = 1000;
+inline constexpr size_t history_limit = max_graph_width * 2;
+
 inline const std::array<std::string, 9> metric_keys{
 	"util_gpu", "vram", "temp", "power_w", "sm_clock", "util_mem", "enc", "dec", "video"};
 inline const std::array<std::string, 9> metric_names{
@@ -138,7 +141,7 @@ public:
 						metric.value.reset();
 						metric.reason.clear();
 						metric.history.push_back({});
-						while (metric.history.size() > 300) metric.history.pop_front();
+						while (metric.history.size() > history_limit) metric.history.pop_front();
 					}
 				}
 			}
@@ -152,7 +155,7 @@ public:
 						if (old.unit == metric.unit) metric.history = old.history;
 					}
 					metric.history.push_back(metric.value);
-					while (metric.history.size() > 300) metric.history.pop_front();
+					while (metric.history.size() > history_limit) metric.history.pop_front();
 				}
 				devices[id] = std::move(device);
 			}
@@ -172,16 +175,18 @@ inline std::string utf8_braille(unsigned int mask) {
 
 inline std::vector<std::string> braille(const std::deque<std::optional<double>>& data,
 	int width, int height, double maximum) {
-	if (width < 1 or height < 1 or width > 1000 or height > 300) return {};
+	if (width < 1 or height < 1 or width > max_graph_width or height > 300) return {};
 	const int pixels = width * 2, rows = height * 4;
 	std::vector<std::vector<unsigned int>> dots(height, std::vector<unsigned int>(width));
 	const size_t count = std::min(data.size(), size_t(pixels));
-	const int offset = pixels - int(count);
+	// Keep the newest samples at one dot per sample on narrow terminals.
+	// Stretch shorter histories over wide terminals without filling missing values.
 	const std::array<std::array<unsigned int, 4>, 2> bits{{{1, 2, 4, 64}, {8, 16, 32, 128}}};
-	for (size_t i = 0; i < count; ++i) {
+	for (int x = 0; count > 0 and x < pixels; ++x) {
+		if (count == 1 and x != pixels - 1) continue;
+		const size_t i = size_t(x) * count / size_t(pixels);
 		const auto& value = data[data.size() - count + i];
 		if (not value) continue;
-		const int x = offset + int(i);
 		const int y = rows - 1 - int(std::round(std::clamp(*value / std::max(maximum, 1.0), 0.0, 1.0) * (rows - 1)));
 		for (int dot_y = y; dot_y < rows; ++dot_y)
 			dots[dot_y / 4][x / 2] |= bits[x % 2][dot_y % 4];

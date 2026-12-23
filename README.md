@@ -16,7 +16,7 @@ Terminal monitor for many-core and multi-GPU servers. Based on
   temperature, power, clock, memory activity, encoder/decoder and Intel unified
   video where supported. Unknown samples are gaps, not zeros. Memory uses MiB
   when capacity is unknown; Intel client sums/estimated capacity and CPU-package
-  temperatures remain explicitly labelled. Charts retain up to 300 samples.
+  temperatures remain explicitly labelled. Charts retain up to 2000 samples and scale the available history to the terminal width.
   Each full-width filled graph has a value scale, grid and sample axis
   (approximately one sample per second), with height-based colors from the
   active theme; its height adapts to the available terminal space, and unknown
@@ -38,7 +38,7 @@ Terminal monitor for many-core and multi-GPU servers. Based on
 - Open **License** from the main menu for attribution and licensing information,
   including Scott Hanselman's MIT-licensed gputaskman telemetry.
 
-Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.15-1_amd64.deb` and launch with `tmfmc`.
+Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.16-1_amd64.deb` and launch with `tmfmc`.
 Configuration is stored in `${XDG_CONFIG_HOME:-~/.config}/tmfmc/tmfmc.conf`.
 CPU, GPU, memory and network graphs use Braille by default. The xterm desktop launcher uses the bundled FreeMono font at 13 points in UTF-8 mode and requests an initial size of 112 columns × 34 rows. For other terminal emulators, select a monospace font with Braille coverage.
 The GPU Taskmanager color scheme is used for new configurations.
