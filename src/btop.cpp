@@ -29,6 +29,9 @@ tab-size = 4
 #include <optional>
 #include <pthread.h>
 #include <span>
+#ifdef __linux__
+	#include <spawn.h>
+#endif
 #include <string_view>
 #ifdef __FreeBSD__
 	#include <pthread_np.h>
@@ -96,7 +99,7 @@ namespace Global {
 		{"#12aabd", "  █    █   █  █      █   █   ████"},
 		{"#12aabd", "                                 "},
 	};
-	const string Version = "1.0.16";
+	const string Version = "1.0.17";
 
 	int coreCount;
 	string overlay;
@@ -847,6 +850,29 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 
 
 //* --------------------------------------------- Main starts here! ---------------------------------------------------
+#ifdef __linux__
+// Some desktop terminals ignore window operations. Reuse the packaged
+// launcher geometry locally, keeping the original command-line options.
+static bool open_larger_xterm(int columns, int rows, std::span<const std::string_view> args) {
+	if (not getenv("DISPLAY") or getenv("SSH_CONNECTION") or getenv("SSH_TTY")
+	    or getenv("TMUX") or getenv("STY") or getenv("XTERM_VERSION")
+	    or Global::real_uid != Global::set_uid or not isatty(STDOUT_FILENO)) return false;
+
+	std::error_code ec;
+	auto exe = fs::read_symlink("/proc/self/exe", ec);
+	if (ec) return false;
+	vector<string> command = {"xterm", "-u8", "-fa", "FreeMono", "-fs", "13", "-geometry",
+		fmt::format("{}x{}", std::max(112, columns), std::max(34, rows)), "-T", "TMFMC", "-e", exe.string()};
+	for (auto arg : args) command.emplace_back(arg);
+	vector<char*> argv;
+	for (auto& part : command) argv.push_back(part.data());
+	argv.push_back(nullptr);
+
+	pid_t child;
+	return posix_spawnp(&child, "xterm", nullptr, nullptr, argv.data(), environ) == 0;
+}
+#endif
+
 [[nodiscard]] auto btop_main(const std::span<const std::string_view> args) -> int {
 
 	//? ------------------------------------------------ INIT ---------------------------------------------------------
@@ -1104,8 +1130,23 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 
 	{
 		const auto [x, y] = Term::get_min_size(Config::getS("shown_boxes"));
+		// Request more space once at startup. Window managers may ignore CSI 8.
+		if ((Term::height < y or Term::width < x) and not Config::getB("tty_mode")) {
+			cout << "\033[8;" << (std::max(y, Term::height.load()) + 1) << ';'
+			     << std::max(x, Term::width.load()) << 't' << flush;
+			for (int attempt = 0; attempt < 25; ++attempt) {
+				sleep_ms(10);
+				Term::refresh();
+				if (Term::height >= y and Term::width >= x) break;
+			}
+		}
 		if (Term::height < y or Term::width < x) {
 			pthread_sigmask(SIG_SETMASK, &Input::signal_mask, &mask);
+#ifdef __linux__
+			if (not Config::getB("tty_mode") and open_larger_xterm(
+			        std::max(x, Term::width.load()), std::max(y, Term::height.load()) + 1, args))
+				clean_quit(0);
+#endif
 			term_resize(true);
 			pthread_sigmask(SIG_SETMASK, &mask, nullptr);
 			Global::resized = false;

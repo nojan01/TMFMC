@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 %global _build_id_links none
 Name: tmfmc
-Version: 1.0.16
+Version: 1.0.17
 Release: 1
 Summary: Terminal monitor for many-core and multi-GPU servers
 License: BSD-3-Clause AND Apache-2.0 AND MIT AND (GPL-3.0-or-later WITH Font-exception-2.0)
@@ -22,7 +22,7 @@ GPU details use system drivers. The collector includes the NVIDIA Python binding
 %setup -q
 
 %build
-source /opt/rh/gcc-toolset-14/enable
+if [ -f /opt/rh/gcc-toolset-14/enable ]; then . /opt/rh/gcc-toolset-14/enable; fi
 make -j4 CXX=g++ CC=gcc GPU_SUPPORT=true INTEL_GPU_SUPPORT=true RSMI_STATIC=false STRIP=true
 
 %install
