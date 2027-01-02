@@ -212,6 +212,16 @@ namespace Input {
 		// do not need it, actually
 	}
 
+	//* PCI address of the first GPU visible on the dashboard, empty if unknown
+	static string first_shown_gpu() {
+	#ifdef GPU_SUPPORT
+		const auto& gpus = Gpu::collect(true);
+		const size_t index = Gpu::shown_panels.empty() ? 0 : static_cast<size_t>(Gpu::shown_panels.front());
+		if (index < gpus.size()) return gpus.at(index).pci_bus_id;
+	#endif
+		return "";
+	}
+
 	void process(const std::string_view key) {
 		if (key.empty()) return;
 		try {
@@ -223,7 +233,7 @@ namespace Input {
 				and (GpuDetail::active or key == "g" or key == "G" or key.starts_with("gpu_detail:"))) {
 				atomic_wait(Runner::active);
 				if (not GpuDetail::active)
-					GpuDetail::open(key.starts_with("gpu_detail:") ? string(key.substr(11)) : "");
+					GpuDetail::open(key.starts_with("gpu_detail:") ? string(key.substr(11)) : first_shown_gpu());
 				else if (not GpuDetail::input(string(key))) {
 					Draw::calcSizes();
 					Draw::update_clock(true);

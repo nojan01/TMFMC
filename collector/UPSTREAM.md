@@ -7,11 +7,17 @@ License: MIT, copyright Scott Hanselman; see `vendor/LICENSE-gputaskman`.
 The files in `vendor/gputaskman/` provide Linux NVML, DRM/sysfs/perf telemetry
 and the data types they import. TMFMC adds per-index handle error reporting in
 `nvml.py` and an option to skip the unbundled WSL AMD SMI backend in `linux.py`.
+Two more changes concern readings: a failed throttle query in `nvml.py` leaves the
+state unknown instead of "not throttled", and `linux.py` adds up the memory a process
+holds in several MIG instances while still counting a process that NVML lists as
+compute and graphics only once.
 The upstream Grace C2C module is included because LinuxCounters references it. Its import is deferred until the optional topology query so the existing collector does not require psutil. The other files are unmodified. `dxgi.py` and `pdh.py`
 are included for their shared adapter/process types, not to query Windows.
 No Qt, Textual, stress tests, model inspection, local server probes or recordings
 are included. The adapter `gpu_collector.py` emits only read-only device and
-process telemetry. Driver libraries are never bundled.
+process telemetry. It discards placeholder values above the limits in `LIMITS`,
+measures PCIe rates in turns on hosts with several GPUs, and lists each PCI address
+once, at most 128 devices. Driver libraries are never bundled.
 
 The eight primary charts follow the Qt6 frontend's `METRICS` table at
 `nojan01/gputaskman-qt6`, commit `2cbf34a`. Intel unified video is a separate

@@ -197,6 +197,7 @@ namespace Gpu {
 
 		struct nvmlUtilization_t {unsigned int gpu, memory;};
 		struct nvmlMemory_t {unsigned long long total, free, used;};
+		struct nvmlMemory_v2_t {unsigned int version; unsigned long long total, reserved, free, used;};
 		struct nvmlPciInfo_t {
 			char legacy_bus_id[16];
 			unsigned int domain, bus, device, device_id, subsystem_id;
@@ -218,6 +219,7 @@ namespace Gpu {
 		nvmlReturn_t (*nvmlDeviceGetPowerState)(nvmlDevice_t, nvmlPstates_t*);
 		nvmlReturn_t (*nvmlDeviceGetTemperature)(nvmlDevice_t, nvmlTemperatureSensors_t, unsigned int*);
 		nvmlReturn_t (*nvmlDeviceGetMemoryInfo)(nvmlDevice_t, nvmlMemory_t*);
+		nvmlReturn_t (*nvmlDeviceGetMemoryInfo_v2)(nvmlDevice_t, nvmlMemory_v2_t*) = nullptr; // optional
 		nvmlReturn_t (*nvmlDeviceGetPcieThroughput)(nvmlDevice_t, nvmlPcieUtilCounter_t, unsigned int*);
 		nvmlReturn_t (*nvmlDeviceGetEncoderUtilization)(nvmlDevice_t, unsigned int*, unsigned int*);
 		nvmlReturn_t (*nvmlDeviceGetDecoderUtilization)(nvmlDevice_t, unsigned int*, unsigned int*);
@@ -230,6 +232,9 @@ namespace Gpu {
 		template <bool is_init> bool collect(gpu_info* gpus_slice);
 		vector<nvmlDevice_t> devices;
 		unsigned int device_count = 0;
+		bool gpu_lost = false;
+		uint64_t next_restart = 0;
+		uint64_t restart_interval = 30;
 	}
 
 	//? AMD data collection
@@ -299,6 +304,8 @@ namespace Gpu {
 		template <bool is_init> bool collect(gpu_info* gpus_slice);
 		uint32_t device_count = 0;
 	}
+
+	void fill_gaps(gpu_info& gpu);
 
 	//? AMD sysfs (consumer GPU / iGPU) data collection — fallback when amd-smi/rocm-smi
 	//? cannot enumerate (e.g. APUs without /dev/kfd, or systems without ROCm libs installed).
@@ -417,6 +424,7 @@ namespace Shared {
 				Cpu::available_fields.push_back(key);
 
 			using namespace Gpu;
+			for (auto& gpu : gpus) fill_gaps(gpu);
 			count = gpus.size();
 			gpu_b_height_offsets.resize(gpus.size());
 			for (size_t i = 0; i < gpu_b_height_offsets.size(); ++i)
@@ -1108,16 +1116,22 @@ namespace Cpu {
 
 	static void update_physical_cores(cpu_info& cpu) {
 		static vector<vector<size_t>> groups;
+		static vector<size_t> offline; //? Threads without known siblings because they were offline when grouped
 		static size_t logical_count = 0;
-		if (logical_count != cpu.core_percent.size()) {
+		const auto is_active = [&](size_t thread) { return v_contains(*cpu.active_cpus, static_cast<std::int32_t>(thread)); };
+		if (logical_count != cpu.core_percent.size() or std::ranges::any_of(offline, is_active)) {
+			const auto old_groups = groups.size();
 			logical_count = cpu.core_percent.size();
 			groups.clear();
+			offline.clear();
 			vector<size_t> group_by_sibling(logical_count, logical_count);
 			for (size_t thread = 0; thread < logical_count; ++thread) {
 				// The first CPU in thread_siblings_list identifies the core across packages.
 				ifstream siblings(fmt::format("/sys/devices/system/cpu/cpu{}/topology/thread_siblings_list", thread));
 				size_t first;
-				if (!(siblings >> first) or first > thread) first = thread;
+				const bool known = static_cast<bool>(siblings >> first);
+				if (not known and not is_active(thread)) offline.push_back(thread);
+				if (not known or first > thread) first = thread;
 				auto& group = group_by_sibling.at(first);
 				if (group == logical_count) {
 					group = groups.size();
@@ -1128,6 +1142,7 @@ namespace Cpu {
 			cpu.physical_core_percent.assign(groups.size(), {});
 			cpu.physical_core_temp.assign(groups.size(), {});
 			cpu.physical_core_active.resize(groups.size());
+			if (old_groups > 0 and old_groups != groups.size()) Runner::coreNum_reset = true;
 		}
 
 		vector<unsigned char> active(logical_count);
@@ -1313,6 +1328,84 @@ namespace Cpu {
 
 #ifdef GPU_SUPPORT
 namespace Gpu {
+	//? Limits above which a reading can only be a driver placeholder (e.g. 0xFFFFFFFF)
+	constexpr long long max_temperature = 200;    // °C
+	constexpr long long max_power = 10'000'000;   // mW
+	constexpr long long max_clock = 99'999;       // MHz
+	constexpr long long max_pcie = 1'000'000'000; // KB/s
+
+	using reading = bool gpu_info_supported::*;
+
+	//* Mark a reading as unavailable for this cycle, logging only when it stops being available
+	static void reading_invalid(gpu_info& gpu, reading field, const string& message) {
+		if (gpu.previous.*field and gpu.valid.*field) Logger::warning("{} [{}]", message, gpu.pci_bus_id);
+		gpu.valid.*field = false;
+	}
+
+	//* Same for a failed call. A reading that already fails during init is treated as unsupported
+	template <bool is_init>
+	static void reading_failed(gpu_info& gpu, reading field, const string& message) {
+		reading_invalid(gpu, field, message);
+		if constexpr (is_init) gpu.supported_functions.*field = false;
+	}
+
+	static long long percent_of(long long value, long long maximum) {
+		return maximum > 0 ? clamp(static_cast<long long>(round(static_cast<double>(value) * 100.0 / static_cast<double>(maximum))), 0ll, 100ll) : 0ll;
+	}
+
+	static void begin_cycle(gpu_info& gpu) {
+		gpu.previous = gpu.valid;
+		gpu.valid = gpu.supported_functions;
+	}
+
+	static void store_power(gpu_info& gpu, unsigned long long milliwatts) {
+		if (milliwatts > static_cast<unsigned long long>(max_power)) {
+			reading_invalid(gpu, &gpu_info_supported::pwr_usage, "GPU power usage is out of range");
+			return;
+		}
+		gpu.pwr_usage = static_cast<long long>(milliwatts);
+		gpu.pwr_max_usage = std::max(gpu.pwr_max_usage, gpu.pwr_usage);
+		gpu.gpu_percent.at("gpu-pwr-totals").push_back(percent_of(gpu.pwr_usage, gpu.pwr_max_usage));
+	}
+
+	static void store_memory(gpu_info& gpu, unsigned long long total, unsigned long long used) {
+		if (total == 0 or total > static_cast<unsigned long long>(std::numeric_limits<long long>::max()) or used > total) {
+			reading_invalid(gpu, &gpu_info_supported::mem_used, "GPU memory usage is out of range");
+			gpu.valid.mem_total = false;
+			return;
+		}
+		gpu.mem_total = static_cast<long long>(total);
+		gpu.mem_used = static_cast<long long>(used);
+		gpu.gpu_percent.at("gpu-vram-totals").push_back(percent_of(gpu.mem_used, gpu.mem_total));
+	}
+
+	static void store_temperature(gpu_info& gpu, long long degrees) {
+		if (degrees < -100 or degrees > max_temperature)
+			reading_invalid(gpu, &gpu_info_supported::temp_info, "GPU temperature is out of range");
+		else gpu.temp.push_back(degrees);
+	}
+
+	template <typename T>
+	static void store_clock(gpu_info& gpu, reading field, T& target, unsigned long long mhz) {
+		if (mhz > static_cast<unsigned long long>(max_clock))
+			reading_invalid(gpu, field, "GPU clock speed is out of range");
+		else target = static_cast<T>(mhz);
+	}
+
+	//* Keep the graph histories moving, and never empty, while a supported reading is unavailable
+	void fill_gaps(gpu_info& gpu) {
+		const auto& supported = gpu.supported_functions;
+		const auto fill = [](bool is_supported, bool is_valid, deque<long long>& values) {
+			if (is_supported and (not is_valid or values.empty())) values.push_back(0);
+		};
+		fill(supported.gpu_utilization, gpu.valid.gpu_utilization, gpu.gpu_percent.at("gpu-totals"));
+		fill(supported.mem_utilization, gpu.valid.mem_utilization, gpu.mem_utilization_percent);
+		fill(supported.pwr_usage, gpu.valid.pwr_usage, gpu.gpu_percent.at("gpu-pwr-totals"));
+		fill(supported.mem_total or supported.mem_used, gpu.valid.mem_total and gpu.valid.mem_used, gpu.gpu_percent.at("gpu-vram-totals"));
+		fill(supported.temp_info, gpu.valid.temp_info, gpu.temp);
+		if (gpu.temp_max <= 0 or gpu.temp_max > max_temperature) gpu.temp_max = 110;
+	}
+
     //? NVIDIA
     namespace Nvml {
 		bool init() {
@@ -1366,6 +1459,8 @@ namespace Gpu {
 			LOAD_SYM(nvmlDeviceGetDecoderUtilization);
 
             #undef LOAD_SYM
+			nvmlDeviceGetMemoryInfo_v2 = reinterpret_cast<decltype(nvmlDeviceGetMemoryInfo_v2)>(
+				dlsym(nvml_dl_handle, "nvmlDeviceGetMemoryInfo_v2"));
 
 			//? Function calls
 			nvmlReturn_t result = nvmlInit();
@@ -1406,11 +1501,36 @@ namespace Gpu {
 			return !initialized;
 		}
 
+		//* Renew the NVML session, a lost GPU can otherwise stay unavailable after it was reset
+		static void restart(const gpu_info* gpus_slice) {
+			const auto by_pci = reinterpret_cast<nvmlReturn_t (*)(const char*, nvmlDevice_t*)>(
+				dlsym(nvml_dl_handle, "nvmlDeviceGetHandleByPciBusId_v2"));
+			//? Indices can change, without PCI addresses readings could end up at another GPU
+			for (unsigned int i = 0; i < device_count; ++i)
+				if (not by_pci or gpus_slice[i].pci_bus_id.empty()) return;
+			Logger::info("NVML: GPU unavailable, restarting the NVML session");
+			nvmlShutdown();
+			const nvmlReturn_t result = nvmlInit();
+			if (result != NVML_SUCCESS) Logger::warning("NVML: Failed to restart: {}", nvmlErrorString(result));
+			for (unsigned int i = 0; i < device_count; ++i)
+				if (result != NVML_SUCCESS or by_pci(gpus_slice[i].pci_bus_id.c_str(), &devices[i]) != NVML_SUCCESS)
+					devices[i] = nullptr;
+		}
+
 		template <bool is_init> // collect<1> is called in Nvml::init(), and populates gpus.supported_functions
 		bool collect(gpu_info* gpus_slice) { // raw pointer to vector data, size == device_count
 			if (!initialized) return false;
 
 			nvmlReturn_t result;
+			if constexpr (not is_init) {
+				if (const auto now = uptime_micros(); gpu_lost and now >= next_restart) {
+					restart(gpus_slice);
+					next_restart = now + restart_interval * 1'000'000;
+					restart_interval = min<uint64_t>(300, restart_interval * 2);
+				}
+				else if (not gpu_lost) restart_interval = 30;
+				gpu_lost = false;
+			}
 			join_thread pcie_tx_thread;
 			join_thread pcie_rx_thread;
 			// DebugTimer nvTotalTimer("Nvidia Total");
@@ -1420,7 +1540,9 @@ namespace Gpu {
     				result = nvmlDeviceGetHandleByIndex(i, devices.data() + i);
         			if (result != NVML_SUCCESS) {
     					Logger::warning("NVML: Failed to get device handle: {}", nvmlErrorString(result));
-						gpus[i].supported_functions = {false, false, false, false, false, false, false, false, false, false};
+						gpus[i].supported_functions = {false, false, false, false, false, false, false, false, false, false, false, false};
+						gpus[i].valid = gpus[i].supported_functions;
+						gpus[i].pcie_tx = gpus[i].pcie_rx = -1;
     					continue;
         			}
 					auto pci_info = reinterpret_cast<nvmlReturn_t (*)(nvmlDevice_t, nvmlPciInfo_t*)>(
@@ -1448,10 +1570,9 @@ namespace Gpu {
     				result = nvmlDeviceGetPowerManagementLimit(devices[i], &max_power);
     				if (result != NVML_SUCCESS)
 						Logger::warning("NVML: Failed to get maximum GPU power draw, defaulting to 225W: {}", nvmlErrorString(result));
-					else {
-						gpus[i].pwr_max_usage = max_power; // RSMI reports power in microWatts
-						gpu_pwr_total_max += max_power;
-					}
+					else if (max_power > 0 and max_power <= Gpu::max_power)
+						gpus[i].pwr_max_usage = max_power;
+					gpu_pwr_total_max += gpus[i].pwr_max_usage;
 
 					//? Get temp_max
 					unsigned int temp_max;
@@ -1463,22 +1584,16 @@ namespace Gpu {
 
 				//? PCIe link speeds, the data collection takes >=20ms each call so they run on separate threads
 				if (gpus_slice[i].supported_functions.pcie_txrx and (Config::getB("nvml_measure_pcie_speeds") or is_init)) {
-					pcie_tx_thread = join_thread([gpus_slice, i]() {
-						unsigned int tx;
-						nvmlReturn_t result = nvmlDeviceGetPcieThroughput(devices[i], NVML_PCIE_UTIL_TX_BYTES, &tx);
-    					if (result != NVML_SUCCESS) {
-							Logger::warning("NVML: Failed to get PCIe TX throughput: {}", nvmlErrorString(result));
-							if constexpr(is_init) gpus_slice[i].supported_functions.pcie_txrx = false;
-						} else gpus_slice[i].pcie_tx = (long long)tx;
-					});
-
-					pcie_rx_thread = join_thread([gpus_slice, i]() {
-						unsigned int rx;
-						nvmlReturn_t result = nvmlDeviceGetPcieThroughput(devices[i], NVML_PCIE_UTIL_RX_BYTES, &rx);
-    					if (result != NVML_SUCCESS) {
-							Logger::warning("NVML: Failed to get PCIe RX throughput: {}", nvmlErrorString(result));
-						} else gpus_slice[i].pcie_rx = (long long)rx;
-					});
+					//? The threads only store their own value (-1 = failed), validity is set after joining them
+					const auto measure = [i](nvmlPcieUtilCounter_t counter, long long& target) {
+						return join_thread([i, counter, &target]() {
+							unsigned int value = 0;
+							const nvmlReturn_t result = nvmlDeviceGetPcieThroughput(devices[i], counter, &value);
+							target = result == NVML_SUCCESS and value <= max_pcie ? static_cast<long long>(value) : -1;
+						});
+					};
+					pcie_tx_thread = measure(NVML_PCIE_UTIL_TX_BYTES, gpus_slice[i].pcie_tx);
+					pcie_rx_thread = measure(NVML_PCIE_UTIL_RX_BYTES, gpus_slice[i].pcie_rx);
 				} else {
 					gpus_slice[i].pcie_tx = -1;
 					gpus_slice[i].pcie_rx = -1;
@@ -1490,12 +1605,13 @@ namespace Gpu {
 					nvmlUtilization_t utilization;
 					result = nvmlDeviceGetUtilizationRates(devices[i], &utilization);
     				if (result != NVML_SUCCESS) {
-						Logger::warning("NVML: Failed to get GPU utilization: {}", nvmlErrorString(result));
-						if constexpr(is_init) gpus_slice[i].supported_functions.gpu_utilization = false;
-						if constexpr(is_init) gpus_slice[i].supported_functions.mem_utilization = false;
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::gpu_utilization, fmt::format("NVML: Failed to get GPU utilization: {}", nvmlErrorString(result)));
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_utilization, fmt::format("NVML: Failed to get GPU utilization: {}", nvmlErrorString(result)));
     				} else {
-						gpus_slice[i].gpu_percent.at("gpu-totals").push_back((long long)utilization.gpu);
-						gpus_slice[i].mem_utilization_percent.push_back((long long)utilization.memory);
+						if (utilization.gpu <= 100) gpus_slice[i].gpu_percent.at("gpu-totals").push_back((long long)utilization.gpu);
+						else reading_invalid(gpus_slice[i], &gpu_info_supported::gpu_utilization, "NVML: GPU utilization is out of range");
+						if (utilization.memory <= 100) gpus_slice[i].mem_utilization_percent.push_back((long long)utilization.memory);
+						else reading_invalid(gpus_slice[i], &gpu_info_supported::mem_utilization, "NVML: VRAM utilization is out of range");
     				}
 				}
 
@@ -1505,18 +1621,16 @@ namespace Gpu {
 					unsigned int gpu_clock;
 					result = nvmlDeviceGetClockInfo(devices[i], NVML_CLOCK_GRAPHICS, &gpu_clock);
     				if (result != NVML_SUCCESS) {
-						Logger::warning("NVML: Failed to get GPU clock speed: {}", nvmlErrorString(result));
-						if constexpr(is_init) gpus_slice[i].supported_functions.gpu_clock = false;
-					} else gpus_slice[i].gpu_clock_speed = (long long)gpu_clock;
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::gpu_clock, fmt::format("NVML: Failed to get GPU clock speed: {}", nvmlErrorString(result)));
+					} else store_clock(gpus_slice[i], &gpu_info_supported::gpu_clock, gpus_slice[i].gpu_clock_speed, gpu_clock);
 				}
 
 				if (gpus_slice[i].supported_functions.mem_clock) {
 					unsigned int mem_clock;
 					result = nvmlDeviceGetClockInfo(devices[i], NVML_CLOCK_MEM, &mem_clock);
     				if (result != NVML_SUCCESS) {
-						Logger::warning("NVML: Failed to get VRAM clock speed: {}", nvmlErrorString(result));
-						if constexpr(is_init) gpus_slice[i].supported_functions.mem_clock = false;
-					} else gpus_slice[i].mem_clock_speed = (long long)mem_clock;
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_clock, fmt::format("NVML: Failed to get VRAM clock speed: {}", nvmlErrorString(result)));
+					} else store_clock(gpus_slice[i], &gpu_info_supported::mem_clock, gpus_slice[i].mem_clock_speed, mem_clock);
 				}
 
 				// nvTimer.stop_rename_reset("Nv power");
@@ -1525,22 +1639,15 @@ namespace Gpu {
     				unsigned int power;
     				result = nvmlDeviceGetPowerUsage(devices[i], &power);
     				if (result != NVML_SUCCESS) {
-						Logger::warning("NVML: Failed to get GPU power usage: {}", nvmlErrorString(result));
-						if constexpr(is_init) gpus_slice[i].supported_functions.pwr_usage = false;
-    				} else {
-    					gpus_slice[i].pwr_usage = (long long)power;
-						if (gpus_slice[i].pwr_usage > gpus_slice[i].pwr_max_usage)
-								gpus_slice[i].pwr_max_usage = gpus_slice[i].pwr_usage;
-    					gpus_slice[i].gpu_percent.at("gpu-pwr-totals").push_back(clamp((long long)round((double)gpus_slice[i].pwr_usage * 100.0 / (double)gpus_slice[i].pwr_max_usage), 0ll, 100ll));
-    				}
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::pwr_usage, fmt::format("NVML: Failed to get GPU power usage: {}", nvmlErrorString(result)));
+    				} else store_power(gpus_slice[i], power);
     			}
 
 				if (gpus_slice[i].supported_functions.pwr_state) {
 					nvmlPstates_t pState;
     				result = nvmlDeviceGetPowerState(devices[i], &pState);
     				if (result != NVML_SUCCESS) {
-						Logger::warning("NVML: Failed to get GPU power state: {}", nvmlErrorString(result));
-						if constexpr(is_init) gpus_slice[i].supported_functions.pwr_state = false;
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::pwr_state, fmt::format("NVML: Failed to get GPU power state: {}", nvmlErrorString(result)));
     				} else gpus_slice[i].pwr_state = static_cast<int>(pState);
     			}
 
@@ -1551,29 +1658,28 @@ namespace Gpu {
 						unsigned int temp;
 						nvmlReturn_t result = nvmlDeviceGetTemperature(devices[i], NVML_TEMPERATURE_GPU, &temp);
     					if (result != NVML_SUCCESS) {
-							Logger::warning("NVML: Failed to get GPU temperature: {}", nvmlErrorString(result));
-							if constexpr(is_init) gpus_slice[i].supported_functions.temp_info = false;
-    					} else gpus_slice[i].temp.push_back((long long)temp);
+							reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::temp_info, fmt::format("NVML: Failed to get GPU temperature: {}", nvmlErrorString(result)));
+    					} else store_temperature(gpus_slice[i], temp);
 					}
 				}
 
 				// nvTimer.stop_rename_reset("Nv mem");
 				//? Memory info
 				if (gpus_slice[i].supported_functions.mem_total) {
-					nvmlMemory_t memory;
-					result = nvmlDeviceGetMemoryInfo(devices[i], &memory);
-    				if (result != NVML_SUCCESS) {
-						Logger::warning("NVML: Failed to get VRAM info: {}", nvmlErrorString(result));
-						if constexpr(is_init) gpus_slice[i].supported_functions.mem_total = false;
-						if constexpr(is_init) gpus_slice[i].supported_functions.mem_used = false;
-					} else {
-						gpus_slice[i].mem_total = memory.total;
-						gpus_slice[i].mem_used = memory.used;
-						//gpu.mem_free = memory.free;
-
-						auto used_percent = (long long)round((double)memory.used * 100.0 / (double)memory.total);
-						gpus_slice[i].gpu_percent.at("gpu-vram-totals").push_back(used_percent);
+					//? Like nvidia-smi, prefer the v2 call, which does not count driver-reserved memory as used
+					nvmlMemory_t memory{};
+					result = -1;
+					if (nvmlDeviceGetMemoryInfo_v2 != nullptr) {
+						nvmlMemory_v2_t memory_v2{};
+						memory_v2.version = sizeof(memory_v2) | (2U << 24);
+						result = nvmlDeviceGetMemoryInfo_v2(devices[i], &memory_v2);
+						if (result == NVML_SUCCESS) memory = {memory_v2.total, memory_v2.free, memory_v2.used};
 					}
+					if (result != NVML_SUCCESS) result = nvmlDeviceGetMemoryInfo(devices[i], &memory);
+    				if (result != NVML_SUCCESS) {
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_total, fmt::format("NVML: Failed to get VRAM info: {}", nvmlErrorString(result)));
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_used, fmt::format("NVML: Failed to get VRAM info: {}", nvmlErrorString(result)));
+					} else store_memory(gpus_slice[i], memory.total, memory.used);
 				}
 
 				// nvTimer.stop_rename_reset("Nv enc");
@@ -1583,9 +1689,9 @@ namespace Gpu {
 					unsigned int samplingPeriodUs;
 					result = nvmlDeviceGetEncoderUtilization(devices[i], &utilization, &samplingPeriodUs);
 					if (result != NVML_SUCCESS) {
-						Logger::warning("NVML: Failed to get encoder utilization: {}", nvmlErrorString(result));
-						if constexpr(is_init) gpus_slice[i].supported_functions.encoder_utilization = false;
-					} else gpus_slice[i].encoder_utilization = (long long)utilization;
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::encoder_utilization, fmt::format("NVML: Failed to get encoder utilization: {}", nvmlErrorString(result)));
+					} else if (utilization > 100) reading_invalid(gpus_slice[i], &gpu_info_supported::encoder_utilization, "NVML: Encoder utilization is out of range");
+					else gpus_slice[i].encoder_utilization = (long long)utilization;
 				}
 
 				// nvTimer.stop_rename_reset("Nv dec");
@@ -1595,9 +1701,9 @@ namespace Gpu {
 					unsigned int samplingPeriodUs;
 					result = nvmlDeviceGetDecoderUtilization(devices[i], &utilization, &samplingPeriodUs);
 					if (result != NVML_SUCCESS) {
-						Logger::warning("NVML: Failed to get decoder utilization: {}", nvmlErrorString(result));
-						if constexpr(is_init) gpus_slice[i].supported_functions.decoder_utilization = false;
-					} else gpus_slice[i].decoder_utilization = (long long)utilization;
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::decoder_utilization, fmt::format("NVML: Failed to get decoder utilization: {}", nvmlErrorString(result)));
+					} else if (utilization > 100) reading_invalid(gpus_slice[i], &gpu_info_supported::decoder_utilization, "NVML: Decoder utilization is out of range");
+					else gpus_slice[i].decoder_utilization = (long long)utilization;
 				}
 
     			//? TODO: Processes using GPU
@@ -1613,12 +1719,25 @@ namespace Gpu {
 
 				// nvTimer.stop_rename_reset("Nv pcie thread join");
 				//? Join PCIE TX/RX threads
-				if constexpr(is_init) { // there doesn't seem to be a better way to do this, but this should be fine considering it's just 2 lines
+				if (pcie_tx_thread.t.joinable()) {
 					pcie_tx_thread.join();
 					pcie_rx_thread.join();
-				} else if (gpus_slice[i].supported_functions.pcie_txrx and Config::getB("nvml_measure_pcie_speeds")) {
-					pcie_tx_thread.join();
-					pcie_rx_thread.join();
+					//? A TX failure during init marks the function as unsupported, RX failures are treated as temporary
+					if (gpus_slice[i].pcie_tx < 0)
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::pcie_txrx, "NVML: Failed to get PCIe TX throughput");
+					else if (gpus_slice[i].pcie_rx < 0)
+						reading_invalid(gpus_slice[i], &gpu_info_supported::pcie_txrx, "NVML: Failed to get PCIe RX throughput");
+				}
+
+				if constexpr (not is_init) {
+					const auto& gpu = gpus_slice[i];
+					if (devices[i] == nullptr and gpu.supported_functions.gpu_utilization) gpu_lost = true;
+					else if (gpu.supported_functions.gpu_utilization and not gpu.valid.gpu_utilization) {
+						nvmlUtilization_t utilization;
+						result = nvmlDeviceGetUtilizationRates(devices[i], &utilization);
+						//? Uninitialized, driver not loaded, GPU is lost, GPU requires reset
+						if (is_in(static_cast<int>(result), 1, 9, 15, 16)) gpu_lost = true;
+					}
 				}
     		}
 
@@ -1790,17 +1909,16 @@ namespace Gpu {
     				result = rsmi_dev_power_cap_get(i, 0, &max_power);
     				if (result != RSMI_STATUS_SUCCESS)
 						Logger::warning("ROCm SMI: Failed to get maximum GPU power draw, defaulting to 225W");
-					else {
+					else if (max_power >= 1000 and max_power / 1000 <= static_cast<uint64_t>(Gpu::max_power))
 						gpus_slice[i].pwr_max_usage = (long long)(max_power/1000); // RSMI reports power in microWatts
-						gpu_pwr_total_max += gpus_slice[i].pwr_max_usage;
-					}
+					gpu_pwr_total_max += gpus_slice[i].pwr_max_usage;
 
 					//? Get temp_max
 					int64_t temp_max;
     				result = rsmi_dev_temp_metric_get(i, RSMI_TEMP_TYPE_EDGE, RSMI_TEMP_MAX, &temp_max);
         			if (result != RSMI_STATUS_SUCCESS)
     					Logger::warning("ROCm SMI: Failed to get maximum GPU temperature, defaulting to 110°C");
-    				else gpus_slice[i].temp_max = (long long)temp_max;
+    				else gpus_slice[i].temp_max = (long long)temp_max / 1000; // RSMI reports temperatures in millidegrees
 
 					//? Disable encoder and decoder utilisation on AMD
 					gpus_slice[i].supported_functions.encoder_utilization = false;
@@ -1812,9 +1930,9 @@ namespace Gpu {
 					uint32_t utilization;
 					result = rsmi_dev_busy_percent_get(i, &utilization);
     				if (result != RSMI_STATUS_SUCCESS) {
-						Logger::warning("ROCm SMI: Failed to get GPU utilization");
-						if constexpr(is_init) gpus_slice[i].supported_functions.gpu_utilization = false;
-    				} else gpus_slice[i].gpu_percent.at("gpu-totals").push_back((long long)utilization);
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::gpu_utilization, "ROCm SMI: Failed to get GPU utilization");
+    				} else if (utilization > 100) reading_invalid(gpus_slice[i], &gpu_info_supported::gpu_utilization, "ROCm SMI: GPU utilization is out of range");
+					else gpus_slice[i].gpu_percent.at("gpu-totals").push_back((long long)utilization);
 				}
 
 				//? Memory utilization
@@ -1822,9 +1940,9 @@ namespace Gpu {
 					uint32_t utilization;
 					result = rsmi_dev_memory_busy_percent_get(i, &utilization);
     				if (result != RSMI_STATUS_SUCCESS) {
-						Logger::warning("ROCm SMI: Failed to get VRAM utilization");
-						if constexpr(is_init) gpus_slice[i].supported_functions.mem_utilization = false;
-    				} else gpus_slice[i].mem_utilization_percent.push_back((long long)utilization);
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_utilization, "ROCm SMI: Failed to get VRAM utilization");
+    				} else if (utilization > 100) reading_invalid(gpus_slice[i], &gpu_info_supported::mem_utilization, "ROCm SMI: VRAM utilization is out of range");
+					else gpus_slice[i].mem_utilization_percent.push_back((long long)utilization);
 				}
 			#if !defined(RSMI_STATIC)
 				//? Clock speeds
@@ -1836,25 +1954,21 @@ namespace Gpu {
 						rsmi_frequencies_t_v5 frequencies{};
 						result = rsmi_dev_gpu_clk_freq_get_v5(i, RSMI_CLK_TYPE_SYS, &frequencies);
 						if (result != RSMI_STATUS_SUCCESS) {
-							Logger::warning("ROCm SMI: Failed to get GPU clock speed: ");
-							if constexpr(is_init) gpus_slice[i].supported_functions.gpu_clock = false;
+							reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::gpu_clock, "ROCm SMI: Failed to get GPU clock speed");
 						} else if (frequencies.num_supported == 0 || frequencies.current >= frequencies.num_supported
 								|| frequencies.num_supported > RSMI_MAX_NUM_FREQUENCIES_V5) {
-							Logger::warning("ROCm SMI: GPU clock speed unsupported on this device");
-							if constexpr(is_init) gpus_slice[i].supported_functions.gpu_clock = false;
-						} else gpus_slice[i].gpu_clock_speed = (long long)frequencies.frequency[frequencies.current]/1000000; // Hz to MHz
+							reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::gpu_clock, "ROCm SMI: GPU clock speed unsupported on this device");
+						} else store_clock(gpus_slice[i], &gpu_info_supported::gpu_clock, gpus_slice[i].gpu_clock_speed, frequencies.frequency[frequencies.current]/1000000); // Hz to MHz
 					}
 					else if (version_major == 6 || version_major == 7) {
 						rsmi_frequencies_t_v6 frequencies{};
 						result = rsmi_dev_gpu_clk_freq_get_v6(i, RSMI_CLK_TYPE_SYS, &frequencies);
 						if (result != RSMI_STATUS_SUCCESS) {
-							Logger::warning("ROCm SMI: Failed to get GPU clock speed: ");
-							if constexpr(is_init) gpus_slice[i].supported_functions.gpu_clock = false;
+							reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::gpu_clock, "ROCm SMI: Failed to get GPU clock speed");
 						} else if (frequencies.num_supported == 0 || frequencies.current >= frequencies.num_supported
 								|| frequencies.num_supported > RSMI_MAX_NUM_FREQUENCIES_V6) {
-							Logger::warning("ROCm SMI: GPU clock speed unsupported on this device");
-							if constexpr(is_init) gpus_slice[i].supported_functions.gpu_clock = false;
-						} else gpus_slice[i].gpu_clock_speed = (long long)frequencies.frequency[frequencies.current]/1000000; // Hz to MHz
+							reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::gpu_clock, "ROCm SMI: GPU clock speed unsupported on this device");
+						} else store_clock(gpus_slice[i], &gpu_info_supported::gpu_clock, gpus_slice[i].gpu_clock_speed, frequencies.frequency[frequencies.current]/1000000); // Hz to MHz
 					}
 				}
 
@@ -1863,25 +1977,21 @@ namespace Gpu {
 						rsmi_frequencies_t_v5 frequencies{};
 						result = rsmi_dev_gpu_clk_freq_get_v5(i, RSMI_CLK_TYPE_MEM, &frequencies);
 						if (result != RSMI_STATUS_SUCCESS) {
-							Logger::warning("ROCm SMI: Failed to get VRAM clock speed: ");
-							if constexpr(is_init) gpus_slice[i].supported_functions.mem_clock = false;
+							reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_clock, "ROCm SMI: Failed to get VRAM clock speed");
 						} else if (frequencies.num_supported == 0 || frequencies.current >= frequencies.num_supported
 								|| frequencies.num_supported > RSMI_MAX_NUM_FREQUENCIES_V5) {
-							Logger::warning("ROCm SMI: VRAM clock speed unsupported on this device");
-							if constexpr(is_init) gpus_slice[i].supported_functions.mem_clock = false;
-						} else gpus_slice[i].mem_clock_speed = (long long)frequencies.frequency[frequencies.current]/1000000; // Hz to MHz
+							reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_clock, "ROCm SMI: VRAM clock speed unsupported on this device");
+						} else store_clock(gpus_slice[i], &gpu_info_supported::mem_clock, gpus_slice[i].mem_clock_speed, frequencies.frequency[frequencies.current]/1000000); // Hz to MHz
 					}
 					else if (version_major == 6 || version_major == 7) {
 						rsmi_frequencies_t_v6 frequencies{};
 						result = rsmi_dev_gpu_clk_freq_get_v6(i, RSMI_CLK_TYPE_MEM, &frequencies);
 						if (result != RSMI_STATUS_SUCCESS) {
-							Logger::warning("ROCm SMI: Failed to get VRAM clock speed: ");
-							if constexpr(is_init) gpus_slice[i].supported_functions.mem_clock = false;
+							reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_clock, "ROCm SMI: Failed to get VRAM clock speed");
 						} else if (frequencies.num_supported == 0 || frequencies.current >= frequencies.num_supported
 								|| frequencies.num_supported > RSMI_MAX_NUM_FREQUENCIES_V6) {
-							Logger::warning("ROCm SMI: VRAM clock speed unsupported on this device");
-							if constexpr(is_init) gpus_slice[i].supported_functions.mem_clock = false;
-						} else gpus_slice[i].mem_clock_speed = (long long)frequencies.frequency[frequencies.current]/1000000; // Hz to MHz
+							reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_clock, "ROCm SMI: VRAM clock speed unsupported on this device");
+						} else store_clock(gpus_slice[i], &gpu_info_supported::mem_clock, gpus_slice[i].mem_clock_speed, frequencies.frequency[frequencies.current]/1000000); // Hz to MHz
 					}
 				}
 			#else
@@ -1893,26 +2003,22 @@ namespace Gpu {
 					rsmi_frequencies_t frequencies{};
 					result = rsmi_dev_gpu_clk_freq_get(i, RSMI_CLK_TYPE_SYS, &frequencies);
     				if (result != RSMI_STATUS_SUCCESS) {
-						Logger::warning("ROCm SMI: Failed to get GPU clock speed: ");
-						if constexpr(is_init) gpus_slice[i].supported_functions.gpu_clock = false;
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::gpu_clock, "ROCm SMI: Failed to get GPU clock speed");
 					} else if (frequencies.num_supported == 0 || frequencies.current >= frequencies.num_supported
 							|| frequencies.num_supported > RSMI_MAX_NUM_FREQUENCIES) {
-						Logger::warning("ROCm SMI: GPU clock speed unsupported on this device");
-						if constexpr(is_init) gpus_slice[i].supported_functions.gpu_clock = false;
-    				} else gpus_slice[i].gpu_clock_speed = (long long)frequencies.frequency[frequencies.current]/1000000; // Hz to MHz
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::gpu_clock, "ROCm SMI: GPU clock speed unsupported on this device");
+    				} else store_clock(gpus_slice[i], &gpu_info_supported::gpu_clock, gpus_slice[i].gpu_clock_speed, frequencies.frequency[frequencies.current]/1000000); // Hz to MHz
 				}
 
 				if (gpus_slice[i].supported_functions.mem_clock) {
 					rsmi_frequencies_t frequencies{};
 					result = rsmi_dev_gpu_clk_freq_get(i, RSMI_CLK_TYPE_MEM, &frequencies);
     				if (result != RSMI_STATUS_SUCCESS) {
-						Logger::warning("ROCm SMI: Failed to get VRAM clock speed: ");
-						if constexpr(is_init) gpus_slice[i].supported_functions.mem_clock = false;
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_clock, "ROCm SMI: Failed to get VRAM clock speed");
 					} else if (frequencies.num_supported == 0 || frequencies.current >= frequencies.num_supported
 							|| frequencies.num_supported > RSMI_MAX_NUM_FREQUENCIES) {
-						Logger::warning("ROCm SMI: VRAM clock speed unsupported on this device");
-						if constexpr(is_init) gpus_slice[i].supported_functions.mem_clock = false;
-    				} else gpus_slice[i].mem_clock_speed = (long long)frequencies.frequency[frequencies.current]/1000000; // Hz to MHz
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_clock, "ROCm SMI: VRAM clock speed unsupported on this device");
+    				} else store_clock(gpus_slice[i], &gpu_info_supported::mem_clock, gpus_slice[i].mem_clock_speed, frequencies.frequency[frequencies.current]/1000000); // Hz to MHz
 				}
 			#endif
     			//? Power usage & state
@@ -1920,14 +2026,8 @@ namespace Gpu {
     				uint64_t power;
     				result = rsmi_dev_power_ave_get(i, 0, &power);
     				if (result != RSMI_STATUS_SUCCESS) {
-						Logger::warning("ROCm SMI: Failed to get GPU power usage");
-						if constexpr(is_init) gpus_slice[i].supported_functions.pwr_usage = false;
-    				} else {
-							gpus_slice[i].pwr_usage = (long long)power / 1000;
-							if (gpus_slice[i].pwr_usage > gpus_slice[i].pwr_max_usage)
-								gpus_slice[i].pwr_max_usage = gpus_slice[i].pwr_usage;
-							gpus_slice[i].gpu_percent.at("gpu-pwr-totals").push_back(clamp((long long)round((double)gpus_slice[i].pwr_usage * 100.0 / (double)gpus_slice[i].pwr_max_usage), 0ll, 100ll));
-						}
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::pwr_usage, "ROCm SMI: Failed to get GPU power usage");
+    				} else store_power(gpus_slice[i], power / 1000);
 
 					if constexpr(is_init) gpus_slice[i].supported_functions.pwr_state = false;
 				}
@@ -1938,9 +2038,8 @@ namespace Gpu {
 						int64_t temp;
     					result = rsmi_dev_temp_metric_get(i, RSMI_TEMP_TYPE_EDGE, RSMI_TEMP_CURRENT, &temp);
         				if (result != RSMI_STATUS_SUCCESS) {
-    						Logger::warning("ROCm SMI: Failed to get GPU temperature");
-							if constexpr(is_init) gpus_slice[i].supported_functions.temp_info = false;
-    					} else gpus_slice[i].temp.push_back((long long)temp/1000);
+    						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::temp_info, "ROCm SMI: Failed to get GPU temperature");
+    					} else store_temperature(gpus_slice[i], temp / 1000);
     				}
 				}
 
@@ -1949,8 +2048,7 @@ namespace Gpu {
 					uint64_t total;
 					result = rsmi_dev_memory_total_get(i, RSMI_MEM_TYPE_VRAM, &total);
     				if (result != RSMI_STATUS_SUCCESS) {
-						Logger::warning("ROCm SMI: Failed to get total VRAM");
-						if constexpr(is_init) gpus_slice[i].supported_functions.mem_total = false;
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_total, "ROCm SMI: Failed to get total VRAM");
 					} else gpus_slice[i].mem_total = total;
 				}
 
@@ -1958,13 +2056,10 @@ namespace Gpu {
 					uint64_t used;
 					result = rsmi_dev_memory_usage_get(i, RSMI_MEM_TYPE_VRAM, &used);
     				if (result != RSMI_STATUS_SUCCESS) {
-						Logger::warning("ROCm SMI: Failed to get VRAM usage");
-						if constexpr(is_init) gpus_slice[i].supported_functions.mem_used = false;
-					} else {
-						gpus_slice[i].mem_used = used;
-						if (gpus_slice[i].supported_functions.mem_total)
-							gpus_slice[i].gpu_percent.at("gpu-vram-totals").push_back((long long)round((double)used * 100.0 / (double)gpus_slice[i].mem_total));
-					}
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::mem_used, "ROCm SMI: Failed to get VRAM usage");
+					} else if (gpus_slice[i].valid.mem_total)
+						store_memory(gpus_slice[i], static_cast<unsigned long long>(gpus_slice[i].mem_total), used);
+					else gpus_slice[i].mem_used = used;
 				}
 
 				//? PCIe link speeds
@@ -1972,8 +2067,8 @@ namespace Gpu {
 					uint64_t tx, rx;
 					result = rsmi_dev_pci_throughput_get(i, &tx, &rx, nullptr);
     				if (result != RSMI_STATUS_SUCCESS) {
-						Logger::warning("ROCm SMI: Failed to get PCIe throughput");
-						if constexpr(is_init) gpus_slice[i].supported_functions.pcie_txrx = false;
+						reading_failed<is_init>(gpus_slice[i], &gpu_info_supported::pcie_txrx, "ROCm SMI: Failed to get PCIe throughput");
+						gpus_slice[i].pcie_tx = gpus_slice[i].pcie_rx = -1;
 					} else {
 						gpus_slice[i].pcie_tx = (long long)tx;
 						gpus_slice[i].pcie_rx = (long long)rx;
@@ -2070,9 +2165,9 @@ namespace Gpu {
 				gpus_slice->supported_functions = {
 					.gpu_utilization = true,
 					.mem_utilization = false,
-					.gpu_clock = true,
+					.gpu_clock = engines->freq_act.present,
 					.mem_clock = false,
-					.pwr_usage = true,
+					.pwr_usage = engines->r_gpu.present,
 					.pwr_state = false,
 					.temp_info = false,
 					.mem_total = false,
@@ -2096,29 +2191,36 @@ namespace Gpu {
 					max_util = util;
 				}
 			}
-			gpus_slice->gpu_percent.at("gpu-totals").push_back((long long)round(max_util));
+			//? Without a measurable interval or after a counter reset the differences are meaningless
+			const auto in_range = [t](double value, double maximum) {
+				return t > 0 and std::isfinite(value) and value >= 0 and value <= maximum;
+			};
+			if (in_range(max_util, 100)) gpus_slice->gpu_percent.at("gpu-totals").push_back((long long)round(max_util));
+			else reading_invalid(*gpus_slice, &gpu_info_supported::gpu_utilization, "Intel GPU: Utilization is out of range");
 
-			double pwr = pmu_calc(&engines->r_gpu.val, 1, t, engines->r_gpu.scale); // in Watts
-			gpus_slice->pwr_usage = (long long)round(pwr * 1000);
-			if (gpus_slice->pwr_usage > gpus_slice->pwr_max_usage)
-				gpus_slice->pwr_max_usage = gpus_slice->pwr_usage;
+			if (gpus_slice->supported_functions.pwr_usage) {
+				const double pwr = pmu_calc(&engines->r_gpu.val, 1, t, engines->r_gpu.scale); // in Watts
+				if (in_range(pwr * 1000, max_power)) store_power(*gpus_slice, static_cast<unsigned long long>(round(pwr * 1000)));
+				else reading_invalid(*gpus_slice, &gpu_info_supported::pwr_usage, "Intel GPU: Power usage is out of range");
+			}
 
-			gpus_slice->gpu_percent.at("gpu-pwr-totals").push_back(clamp((long long)round((double)gpus_slice->pwr_usage * 100.0 / (double)gpus_slice->pwr_max_usage), 0ll, 100ll));
-
-			double freq = pmu_calc(&engines->freq_act.val, 1, t, 1); // in MHz
-			gpus_slice->gpu_clock_speed = (unsigned int)round(freq);
+			if (gpus_slice->supported_functions.gpu_clock) {
+				const double freq = pmu_calc(&engines->freq_act.val, 1, t, 1); // in MHz
+				if (in_range(freq, max_clock)) gpus_slice->gpu_clock_speed = static_cast<unsigned int>(round(freq));
+				else reading_invalid(*gpus_slice, &gpu_info_supported::gpu_clock, "Intel GPU: Clock speed is out of range");
+			}
 
 			return true;
 		}
 	}
 
 	namespace Asysfs {
-		//? Read a sysfs node containing a single integer; return fallback on missing/parse error.
-		static long long read_ll(const std::filesystem::path& path, long long fallback = 0) {
+		//? Read a sysfs node containing a single non-negative integer; nothing on missing/parse error.
+		static std::optional<long long> read_ll(const std::filesystem::path& path) {
 			try {
-				return std::stoll(readfile(path, std::to_string(fallback)));
+				return std::stoll(readfile(path, ""));
 			} catch (const std::exception&) {
-				return fallback;
+				return std::nullopt;
 			}
 		}
 
@@ -2261,34 +2363,36 @@ namespace Gpu {
 					gpu.pwr_max_usage = 0;
 				}
 
+				//? A node that exists but can't be read (e.g. while the GPU is suspended or lost) is no valid zero
 				if (d.has_busy) {
-					gpu.gpu_percent.at("gpu-totals").push_back(
-						std::clamp(read_ll(d.device / "gpu_busy_percent"), 0LL, 100LL));
+					if (const auto busy = read_ll(d.device / "gpu_busy_percent"); busy and *busy >= 0 and *busy <= 100)
+						gpu.gpu_percent.at("gpu-totals").push_back(*busy);
+					else reading_invalid(gpu, &gpu_info_supported::gpu_utilization, "amdgpu sysfs: Failed to get GPU utilization");
 				}
 
 				if (d.has_temp) {
-					gpu.temp.push_back(read_ll(d.hwmon / "temp1_input") / 1000); //? millidegrees → degrees
+					if (const auto temp = read_ll(d.hwmon / "temp1_input")) store_temperature(gpu, *temp / 1000); //? millidegrees → degrees
+					else reading_invalid(gpu, &gpu_info_supported::temp_info, "amdgpu sysfs: Failed to get GPU temperature");
 				}
 
 				if (not d.power.empty()) {
-					gpu.pwr_usage = read_ll(d.power) / 1000; //? microwatts → milliwatts
-					gpu.pwr_max_usage = std::max(gpu.pwr_max_usage, gpu.pwr_usage);
-					if (gpu.pwr_max_usage > 0) {
-						gpu.gpu_percent.at("gpu-pwr-totals").push_back(
-							std::clamp((long long)std::round((double)gpu.pwr_usage * 100.0 / (double)gpu.pwr_max_usage), 0LL, 100LL));
-					}
+					if (const auto power = read_ll(d.power); power and *power >= 0) store_power(gpu, *power / 1000); //? microwatts → milliwatts
+					else reading_invalid(gpu, &gpu_info_supported::pwr_usage, "amdgpu sysfs: Failed to get GPU power usage");
 				}
 
 				if (d.has_freq) {
-					gpu.gpu_clock_speed = (unsigned int)(read_ll(d.hwmon / "freq1_input") / 1'000'000); //? Hz → MHz
+					if (const auto freq = read_ll(d.hwmon / "freq1_input"); freq and *freq >= 0)
+						store_clock(gpu, &gpu_info_supported::gpu_clock, gpu.gpu_clock_speed, *freq / 1'000'000); //? Hz → MHz
+					else reading_invalid(gpu, &gpu_info_supported::gpu_clock, "amdgpu sysfs: Failed to get GPU clock speed");
 				}
 
 				if (d.has_vram) {
-					gpu.mem_total = read_ll(d.device / "mem_info_vram_total");
-					gpu.mem_used = read_ll(d.device / "mem_info_vram_used");
-					if (gpu.mem_total > 0) {
-						gpu.gpu_percent.at("gpu-vram-totals").push_back(
-							std::clamp((long long)std::round((double)gpu.mem_used * 100.0 / (double)gpu.mem_total), 0LL, 100LL));
+					const auto total = read_ll(d.device / "mem_info_vram_total");
+					const auto used = read_ll(d.device / "mem_info_vram_used");
+					if (total and used and *total >= 0 and *used >= 0) store_memory(gpu, *total, *used);
+					else {
+						reading_invalid(gpu, &gpu_info_supported::mem_used, "amdgpu sysfs: Failed to get VRAM usage");
+						gpu.valid.mem_total = false;
 					}
 				}
 			}
@@ -2306,52 +2410,53 @@ namespace Gpu {
 
 		// DebugTimer gpu_timer("GPU Total");
 
+		for (auto& gpu : gpus) begin_cycle(gpu);
+
 		//* Collect data
 		Nvml::collect<0>(gpus.data()); // raw pointer to vector data, size == Nvml::device_count
 		Rsmi::collect<0>(gpus.data() + Nvml::device_count); // size = Rsmi::device_count
 		Asysfs::collect<0>(gpus.data() + Nvml::device_count + Rsmi::device_count); // size = Asysfs::device_count
 		Intel::collect<0>(gpus.data() + Nvml::device_count + Rsmi::device_count + Asysfs::device_count); // size = Intel::device_count
 
-		//* Calculate average usage
-		long long avg = 0;
+		//* Calculate average usage, over the GPUs that delivered a reading in this cycle
+		long long usage_total = 0;
+		long long usage_count = 0;
 		long long mem_usage_total = 0;
 		long long mem_total = 0;
 		long long pwr_total = 0;
+		long long pwr_total_max = 0;
+		//? The histories are also used by the cpu box, so they need a limit even if no gpu box is shown
+		const int limit = max({width, Term::width.load(), 1});
+		const auto trim_to = [](deque<long long>& values, int size) {
+			while (cmp_greater(values.size(), size)) values.pop_front();
+		};
 		for (auto& gpu : gpus) {
-			if (gpu.supported_functions.gpu_utilization)
-				avg += gpu.gpu_percent.at("gpu-totals").back();
-			if (gpu.supported_functions.mem_used)
+			fill_gaps(gpu);
+			if (gpu.valid.gpu_utilization) {
+				usage_total += gpu.gpu_percent.at("gpu-totals").back();
+				++usage_count;
+			}
+			if (gpu.valid.mem_used and gpu.valid.mem_total) {
 				mem_usage_total += gpu.mem_used;
-			if (gpu.supported_functions.mem_total)
 				mem_total += gpu.mem_total;
-			if (gpu.supported_functions.pwr_usage)
+			}
+			if (gpu.valid.pwr_usage) {
 				pwr_total += gpu.pwr_usage;
+				pwr_total_max += gpu.pwr_max_usage;
+			}
 
 			//* Trim vectors if there are more values than needed for graphs
-			if (width != 0) {
-				//? GPU & memory utilization
-				while (cmp_greater(gpu.gpu_percent.at("gpu-totals").size(), width * 2)) gpu.gpu_percent.at("gpu-totals").pop_front();
-				while (cmp_greater(gpu.mem_utilization_percent.size(), width)) gpu.mem_utilization_percent.pop_front();
-				//? Power usage
-				while (cmp_greater(gpu.gpu_percent.at("gpu-pwr-totals").size(), width)) gpu.gpu_percent.at("gpu-pwr-totals").pop_front();
-				//? Temperature
-				while (cmp_greater(gpu.temp.size(), 18)) gpu.temp.pop_front();
-				//? Memory usage
-				while (cmp_greater(gpu.gpu_percent.at("gpu-vram-totals").size(), width/2)) gpu.gpu_percent.at("gpu-vram-totals").pop_front();
-			}
+			trim_to(gpu.gpu_percent.at("gpu-totals"), limit * 2);
+			trim_to(gpu.mem_utilization_percent, limit);
+			trim_to(gpu.gpu_percent.at("gpu-pwr-totals"), limit);
+			trim_to(gpu.temp, 18);
+			trim_to(gpu.gpu_percent.at("gpu-vram-totals"), limit);
 		}
 
-		shared_gpu_percent.at("gpu-average").push_back(avg / gpus.size());
-		if (mem_total != 0)
-			shared_gpu_percent.at("gpu-vram-total").push_back(static_cast<long long>(round(mem_usage_total * 100.0 / mem_total)));
-		if (gpu_pwr_total_max != 0)
-			shared_gpu_percent.at("gpu-pwr-total").push_back(clamp(static_cast<long long>(round(pwr_total * 100.0 / gpu_pwr_total_max)), 0ll, 100ll));
-
-		if (width != 0) {
-			while (cmp_greater(shared_gpu_percent.at("gpu-average").size(), width * 2)) shared_gpu_percent.at("gpu-average").pop_front();
-			while (cmp_greater(shared_gpu_percent.at("gpu-pwr-total").size(), width * 2)) shared_gpu_percent.at("gpu-pwr-total").pop_front();
-			while (cmp_greater(shared_gpu_percent.at("gpu-vram-total").size(), width * 2)) shared_gpu_percent.at("gpu-vram-total").pop_front();
-		}
+		shared_gpu_percent.at("gpu-average").push_back(usage_count > 0 ? usage_total / usage_count : 0);
+		shared_gpu_percent.at("gpu-vram-total").push_back(percent_of(mem_usage_total, mem_total));
+		shared_gpu_percent.at("gpu-pwr-total").push_back(percent_of(pwr_total, pwr_total_max));
+		for (auto& [_, values] : shared_gpu_percent) trim_to(values, limit * 2);
 
 		count = gpus.size();
 

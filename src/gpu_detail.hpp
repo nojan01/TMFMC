@@ -63,6 +63,19 @@ inline std::vector<std::string> wrap_text(const std::string& text, size_t width)
 	return lines;
 }
 
+// Seconds without a frame after which the collector counts as not responding. Starting Python and
+// reading many GPUs takes longer than a regular sample, and slow drivers stretch the interval.
+inline double response_limit(bool has_frame, double interval) {
+	return has_frame ? std::clamp(interval * 3.0, 5.0, 30.0) : 15.0;
+}
+
+// Actual rate, which is below one sample per second if the GPUs answer slowly.
+inline std::string sample_rate(double interval) {
+	if (interval < 1.15) return "1 sample/s";
+	const auto tenths = static_cast<long>(std::round(interval * 10));
+	return "1 sample/" + std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " s";
+}
+
 struct ChartLayout {
 	int per_page = 0, pages = 0, page = 0;
 	std::vector<int> graph_heights;

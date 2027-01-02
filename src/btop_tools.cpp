@@ -58,6 +58,7 @@ namespace Term {
 	atomic<bool> initialized{};
 	atomic<int> width{};
 	atomic<int> height{};
+	atomic<int> rows{};
 	string current_tty;
 
 	namespace {
@@ -107,16 +108,21 @@ namespace Term {
 			}
 			uses_dev_tty = true;
 		}
-		// Local UI change (c) 2026 Norbert Jander: reserve one row for key hints.
-        const int content_height = std::max(0, static_cast<int>(wsize.ws_row) - 1);
-        if (width != wsize.ws_col or height != content_height) {
+		if (width != wsize.ws_col or rows != wsize.ws_row) {
 			if (not only_check) {
 				width = wsize.ws_col;
-				height = content_height;
+				rows = wsize.ws_row;
+				height = std::max(std::min(1, rows.load()), rows - 1); //? final value is set by fit_footer()
 			}
 			return true;
 		}
 		return false;
+	}
+
+	// Local UI change (c) 2026 Norbert Jander: one row for key hints, if the boxes leave room for it.
+	void fit_footer(const string& boxes, bool always_reserve) {
+		const bool reserve = rows > 1 and (always_reserve or rows - 1 >= get_min_size(boxes).at(1));
+		height = rows - (reserve ? 1 : 0);
 	}
 
 	auto get_min_size(const string& boxes) -> array<int, 2> {

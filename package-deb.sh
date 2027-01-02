@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-version=1.1.0-1
+version=1.1.1-1
 binary=${1:-bin/btop}
 if [[ $# == 0 && ! -x "$binary" && -x build/btop ]]; then
     binary=build/btop
 fi
 if [[ $# -gt 1 || ! -x "$binary" || ! -f "$binary" ]]; then
     echo "Build TMFMC first, then run $0 [path/to/btop]" >&2
+    exit 1
+fi
+newer=$(find src include Makefile CMakeLists.txt -type f -newer "$binary" -print -quit)
+if [[ -n "$newer" ]]; then
+    echo "$newer is newer than $binary. Rebuild before packaging." >&2
     exit 1
 fi
 deb="tmfmc_${version}_amd64.deb"

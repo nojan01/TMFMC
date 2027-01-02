@@ -477,6 +477,7 @@ class LinuxCounters:
             compute_pids = {p.pid for p in compute}
             self._compute_pids |= compute_pids
             per = procs[key]
+            instances: dict[int, dict[tuple, float]] = defaultdict(dict)
             for p in compute + graphics:
                 g = per.setdefault(p.pid, ProcGpu())
                 used = _value(getattr(p, "usedGpuMemory", None))
@@ -486,7 +487,11 @@ class LinuxCounters:
                     g.dedicated = 0.0
                 elif g.attributed:
                     # A process in both lists reports the same allocation twice; don't double count.
-                    g.dedicated = max(g.dedicated, float(used))
+                    # TMFMC: with MIG, one process can hold separate allocations in several instances.
+                    instance = (getattr(p, "gpuInstanceId", None), getattr(p, "computeInstanceId", None))
+                    held = instances[p.pid]
+                    held[instance] = max(held.get(instance, 0.0), float(used))
+                    g.dedicated = sum(held.values())
             utilization, invalid_ts_pids, utilization_error = self._utilization(key, h)
             if utilization_error is not None:
                 reason = _engine_unavailable_reason(utilization_error)

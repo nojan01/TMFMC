@@ -103,6 +103,12 @@ int main() {
 		"reject non-finite, negative and trailing values");
 	check(numeric("583.80078125") == 583.80078125 and numeric("1e-3") == 0.001,
 		"parse protocol decimal and exponent values");
+	check(response_limit(false, 1.0) == 15 and response_limit(true, 1.0) == 5,
+		"starting Python may take longer than a regular sample");
+	check(response_limit(true, 4.0) == 12 and response_limit(true, 60.0) == 30,
+		"slow GPUs must not count as a stalled collector, but the wait is bounded");
+	check(sample_rate(1.0) == "1 sample/s" and sample_rate(1.96) == "1 sample/2.0 s",
+		"the chart must name the actual sample rate");
 	for (const auto& text : {std::string("first second third fourth"), std::string(500, 'x')}) {
 		for (size_t width : {size_t(5), size_t(19), size_t(78)}) {
 			auto lines = wrap_text(text, width);

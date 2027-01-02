@@ -1026,14 +1026,38 @@ namespace Menu {
 		Switch
 	};
 
+	//* Start time of a process in clock ticks, to notice when a PID was reused while a dialog was open
+	static std::optional<string> process_start([[maybe_unused]] int pid) {
+		if (pid < 1) return std::nullopt;
+	#ifdef __linux__
+		std::ifstream file("/proc/" + to_string(pid) + "/stat");
+		string line;
+		if (not std::getline(file, line)) return std::nullopt;
+		//? The name in field 2 may contain spaces and parentheses, start time is field 22
+		const auto name_end = line.rfind(')');
+		if (name_end == string::npos) return std::nullopt;
+		const auto fields = ssplit(line.substr(name_end + 1));
+		return fields.size() > 19 ? std::make_optional(fields.at(19)) : std::nullopt;
+	#else
+		return "";
+	#endif
+	}
+
+	static int send_signal(int pid, const std::optional<string>& start, int signal) {
+		if (not start or process_start(pid) != start) return ESRCH;
+		return kill(pid, signal) == 0 ? 0 : errno;
+	}
+
 	static int signalChoose(const string& key) {
 		static std::optional<int> s_pid;
+		static std::optional<string> s_start;
 		static int x{};
 		static int y{};
 		static int selected_signal = -1;
 
 		if (!s_pid) {
 			s_pid = (Config::getB("show_detailed") and Config::getI("selected_pid") == 0 ? Config::getI("detailed_pid") : Config::getI("selected_pid"));
+			s_start = process_start(s_pid.value());
 		}
 
 		if (bg.empty()) selected_signal = -1;
@@ -1058,15 +1082,8 @@ namespace Menu {
 		}
 		else if (is_in(key, "enter", "space") and selected_signal >= 0) {
 			ChooseEntering:
-			signalKillRet = 0;
-			if (s_pid < 1) {
-				signalKillRet = ESRCH;
-				menuMask.set(SignalReturn);
-			}
-			else if (kill(s_pid.value(), selected_signal) != 0) {
-				signalKillRet = errno;
-				menuMask.set(SignalReturn);
-			}
+			signalKillRet = send_signal(s_pid.value(), s_start, selected_signal);
+			if (signalKillRet != 0) menuMask.set(SignalReturn);
 			goto MenuClosing;
 		}
 		else if (key.size() == 1 and isdigit(key.at(0)) and selected_signal < 10) {
@@ -1172,9 +1189,11 @@ namespace Menu {
 
 	static int signalSend(const string& key) {
 		static std::optional<int> s_pid;
+		static std::optional<string> s_start;
 
 		if (!s_pid) {
 			s_pid = (Config::getB("show_detailed") and Config::getI("selected_pid") == 0 ? Config::getI("detailed_pid") : Config::getI("selected_pid"));
+			s_start = process_start(s_pid.value());
 		}
 
 		if (redraw) {
@@ -1192,11 +1211,8 @@ namespace Menu {
 		}
 		auto ret = messageBox.input(key);
 		if (ret == msgBox::Ok_Yes) {
-			signalKillRet = 0;
-			if (kill(s_pid.value(), signalToSend) != 0) {
-				signalKillRet = errno;
-				menuMask.set(SignalReturn);
-			}
+			signalKillRet = send_signal(s_pid.value(), s_start, signalToSend);
+			if (signalKillRet != 0) menuMask.set(SignalReturn);
 			messageBox.clear();
 			goto MenuClosing;
 		}
@@ -1855,6 +1871,7 @@ static int optionsMenu(const string& key) {
 
 	static int reniceMenu(const string& key) {
 		static std::optional<int> s_pid;
+		static std::optional<string> s_start;
 		static int x{};
 		static int y{};
 		static int selected_nice = 0;
@@ -1862,6 +1879,7 @@ static int optionsMenu(const string& key) {
 
 		if (!s_pid) {
 			s_pid = (Config::getB("show_detailed") and Config::getI("selected_pid") == 0 ? Config::getI("detailed_pid") : Config::getI("selected_pid"));
+			s_start = process_start(s_pid.value());
 		}
 
 		if (bg.empty()) {
@@ -1882,7 +1900,7 @@ static int optionsMenu(const string& key) {
 			goto MenuClosing;
 		}
 		else if (is_in(key, "enter", "space")) {
-			if (s_pid > 0) {
+			if (s_start and process_start(s_pid.value()) == s_start) {
 				if (not nice_edit.empty()) {
 					try {
 						selected_nice = stoi(nice_edit);
@@ -2012,9 +2030,9 @@ static int optionsMenu(const string& key) {
 			Menu::active = true;
 			redraw = true;
 			if (((menuMask.test(Main) or menuMask.test(Options) or menuMask.test(SignalChoose))
-			and (Term::width < 80 or Term::height < 24))
-			or (not menuMask.test(Help) and (Term::width < 50 or Term::height < 20))
-			or (menuMask.test(Help) and (Term::width < 35 or Term::height < 6))) {
+			and (Term::width < 80 or Term::rows < 24))
+			or (not menuMask.test(Help) and (Term::width < 50 or Term::rows < 20))
+			or (menuMask.test(Help) and (Term::width < 35 or Term::rows < 6))) {
 				menuMask.reset();
 				menuMask.set(SizeError);
 			}
