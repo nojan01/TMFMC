@@ -356,5 +356,201 @@ class AdapterTests(unittest.TestCase):
             self.assertIn("incomplete", status)
 
 
+class NvmlSamplingTests(unittest.TestCase):
+    """Nvidia.one() on a simulated binding."""
+    class Error(Exception):
+        def __init__(self, value):
+            super().__init__(f"code {value}")
+            self.value = value
+
+    def api(self, **functions):
+        api = MagicMock()
+        api.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(total=8 << 30, used=1 << 30, free=7 << 30)
+        api.nvmlDeviceGetPciInfo.side_effect = lambda handle: SimpleNamespace(busId=f"00000000:{handle:02x}:00.0")
+        for name, function in functions.items():
+            function.__name__ = name
+            setattr(api, name, function)
+        return api
+
+    def sample(self, api, count=1):
+        nvidia = collector.Nvidia.__new__(collector.Nvidia)
+        nvidia.ok, nvidia.handles = True, [(i, i + 1) for i in range(count)]
+        nvidia.pcie_measured, nvidia.pcie_cache = {}, {}
+        return nvidia
+
+    def test_throttling_is_unknown_when_the_query_fails(self):
+        def reasons(result):
+            def query(handle):
+                if isinstance(result, Exception):
+                    raise result
+                return result
+            return query
+
+        for result, expected in ((self.Error(999), None), (0, []), (0x20, ["sw-thermal"])):
+            api = self.api(nvmlDeviceGetCurrentClocksEventReasons=reasons(result),
+                           nvmlDeviceGetCurrentClocksThrottleReasons=reasons(result))
+            with self.subTest(result=result), patch.object(collector.nvml, "N", api):
+                device, _ = self.sample(api).one(0, 1)
+                self.assertEqual(device.throttle, expected)
+
+    def test_placeholders_are_unavailable(self):
+        placeholder = 0xFFFFFFFF
+        api = self.api(
+            nvmlDeviceGetUtilizationRates=lambda h: SimpleNamespace(gpu=placeholder, memory=placeholder),
+            nvmlDeviceGetTemperature=lambda *_: placeholder,
+            nvmlDeviceGetPowerUsage=lambda h: placeholder,
+            nvmlDeviceGetClockInfo=lambda *_: placeholder,
+            nvmlDeviceGetPcieThroughput=lambda *_: placeholder)
+        with patch.object(collector.nvml, "N", api):
+            device, denied = self.sample(api).one(0, 1)
+        metrics = {row[0]: row[1:] for row in collector.readings(device, denied)}
+        for key in ("util_gpu", "util_mem", "temp", "power_w", "sm_clock"):
+            self.assertEqual(metrics[key][0], "?", key)
+        self.assertIsNone(device.pcie_rx_kbs)
+        self.assertEqual(metrics["vram"][0], "12.5")
+
+    def test_many_gpus_take_turns_for_slow_pcie_queries(self):
+        clock = [1000.0]
+        measured = []
+
+        def throughput(handle, counter):
+            clock[0] += 0.02
+            measured.append(handle)
+            return 1000 + handle
+
+        api = self.api(nvmlDeviceGetPcieThroughput=throughput)
+        with patch.object(collector.nvml, "N", api), \
+                patch.object(collector.time, "monotonic", lambda: clock[0]):
+            nvidia = self.sample(api, count=64)
+            seen = set()
+            for cycle in range(16):
+                started = clock[0]
+                measured.clear()
+                nvidia.plan_pcie()
+                for index, handle in nvidia.handles:
+                    device, _ = nvidia.one(index, handle)
+                    if handle in measured:
+                        self.assertEqual(nvidia.pcie_note, "")
+                    elif handle in seen:
+                        self.assertEqual(device.pcie_rx_kbs, 1000 + handle)
+                        self.assertRegex(nvidia.pcie_note, r"^measured [0-9.]+ s ago")
+                    else:
+                        self.assertIsNone(device.pcie_rx_kbs)
+                        self.assertEqual(nvidia.pcie_note, "not measured yet")
+                seen.update(measured)
+                self.assertLessEqual(clock[0] - started, collector.PCIE_BUDGET + 1e-6)
+                clock[0] += 0.5
+            self.assertEqual(seen, set(range(1, 65)))
+
+    def test_fallback_to_the_plain_memory_query_is_no_error(self):
+        def memory(handle, version=None):
+            if version is not None:
+                raise self.Error(13)  # NVML_ERROR_FUNCTION_NOT_FOUND
+            return SimpleNamespace(total=8 << 30, used=2 << 30, free=6 << 30)
+
+        api = self.api(nvmlDeviceGetMemoryInfo=memory)
+        with patch.object(collector.nvml, "N", api):
+            nvidia = self.sample(api)
+            device, _ = nvidia.one(0, 1)
+        self.assertEqual(device.mem_used, 2 << 30)
+        self.assertFalse([f for f in nvidia.failures if "MemoryInfo" in f])
+
+    def test_process_memory_adds_up_over_mig_instances(self):
+        from gputaskman import linux
+
+        def process(pid, gib, instance):
+            return SimpleNamespace(pid=pid, usedGpuMemory=gib << 30, gpuInstanceId=instance, computeInstanceId=0)
+
+        def sample(compute, graphics):
+            api = MagicMock()
+            counters = linux.LinuxCounters.__new__(linux.LinuxCounters)
+            counters.wsl, counters.drm, counters._devices = False, None, [(7, "handle")]
+            lists = {id(api.nvmlDeviceGetComputeRunningProcesses): compute,
+                     id(api.nvmlDeviceGetGraphicsRunningProcesses): graphics}
+            captured = {}
+
+            class Stop(Exception):
+                pass
+
+            def utilization(key, handle):
+                raise Stop
+
+            with patch.object(linux, "N", api), \
+                    patch.object(counters, "_processes", lambda fn, handle: (lists[id(fn)], None)), \
+                    patch.object(counters, "_utilization", utilization), \
+                    patch.object(linux, "ProcGpu", side_effect=lambda: captured.setdefault("gpu", real())):
+                with self.assertRaises(Stop):
+                    counters.sample()
+            return captured["gpu"].dedicated / (1 << 30)
+
+        real = linux.ProcGpu
+        self.assertEqual(sample([process(42, 3, 1), process(42, 5, 2)], []), 8)
+        self.assertEqual(sample([process(42, 3, 1)], [process(42, 3, 1)]), 3)
+
+    def test_gpu_returns_after_a_reset(self):
+        from gputaskman import linux
+
+        state = {"sessions": 0, "gone": False, "stuck": False, "restarts": 0}
+
+        def init():
+            state["sessions"] += 1
+
+        def shutdown():
+            state["sessions"] -= 1
+            if state["sessions"] == 0:
+                state["stuck"] = False
+                state["restarts"] += 1
+
+        def utilization(handle):
+            if handle == 2 and (state["gone"] or state["stuck"]):
+                state["stuck"] = True
+                raise self.Error(15)
+            return SimpleNamespace(gpu=50 + handle, memory=1)
+
+        clock = [1000.0]
+        api = self.api(
+            nvmlInit=init, nvmlShutdown=shutdown, nvmlDeviceGetCount=lambda: 2,
+            nvmlDeviceGetHandleByIndex=lambda index: index + 1,
+            nvmlDeviceGetUtilizationRates=utilization,
+            nvmlDeviceGetPciInfo=lambda handle: SimpleNamespace(busId=f"00000000:{handle:02X}:00.0"))
+        with patch.object(collector.nvml, "N", api), patch.object(linux, "N", api), \
+                patch.object(linux, "is_wsl", return_value=False), \
+                patch.object(collector.drm, "cards", return_value=[]), \
+                patch.object(collector, "gpu_pci_inventory", return_value=(set(), [], "")), \
+                patch.object(collector.time, "monotonic", side_effect=lambda: clock[0]):
+            sampler = collector.Sampler()
+
+            def load():
+                clock[0] += 5
+                return [dict((m[0], m[1]) for m in record[4])["util_gpu"] for record in sampler.sample()]
+
+            self.assertEqual(load(), ["51", "52"])
+            state["gone"] = True
+            self.assertEqual(load(), ["51", "?"])
+            for _ in range(60):  # five minutes without the GPU must not restart NVML every time
+                self.assertEqual(load(), ["51", "?"])
+            self.assertLessEqual(state["restarts"], 6)
+            state["gone"] = False
+            for _ in range(61):
+                values = load()
+            self.assertEqual(values, ["51", "52"])
+            sampler.close()
+            self.assertEqual(state["sessions"], 0)
+
+    def test_repeated_identities_do_not_discard_the_frame(self):
+        sampler = collector.Sampler.__new__(collector.Sampler)
+        sampler.next_discovery = float("inf")
+        sampler.nvidia = SimpleNamespace(
+            handles=[(0, 1), (1, 2)], handle_errors={}, init_error="", failures=set(), pcie_note="",
+            plan_pcie=lambda: None,
+            one=lambda index, handle: (collector.DeviceTelemetry(index=index, pci_bus="0000:01:00.0", util_gpu=index), set()))
+        sampler.nvidia_pci, sampler.unbound_gpus, sampler.inventory_status, sampler.found = set(), [], "", []
+        sampler.counters = SimpleNamespace(wsl=False, sample=lambda: ({}, {}), process_status={}, drm=None, host_procs={})
+        with patch.object(collector.nvml, "N", object()):
+            records = sampler.sample()
+        self.assertEqual([record[0] for record in records], ["0000:01:00.0"])
+        self.assertIn("already listed PCI address", sampler.status)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -523,7 +523,7 @@ namespace Config {
 		if (not boxes.empty()) boxes.pop_back();
 
 		auto min_size = Term::get_min_size(boxes);
-		if (Term::width < min_size.at(0) or Term::height < min_size.at(1)) {
+		if (Term::width < min_size.at(0) or Term::rows < min_size.at(1)) {
 			return false;
 		}
 
@@ -595,7 +595,7 @@ namespace Config {
 
 	bool validBoxSizes(const string& boxes) {
 		auto min_size = Term::get_min_size(boxes);
-		return (Term::width >= min_size.at(0) and Term::height >= min_size.at(1));
+		return (Term::width >= min_size.at(0) and Term::rows >= min_size.at(1));
 	}
 
 	bool stringValid(const std::string_view name, const string& value) {
@@ -753,7 +753,7 @@ namespace Config {
 
 		auto min_size = Term::get_min_size(new_boxes);
 
-		if (Term::width < min_size.at(0) or Term::height < min_size.at(1)) {
+		if (Term::width < min_size.at(0) or Term::rows < min_size.at(1)) {
 			current_boxes = old_boxes;
 			return false;
 		}

@@ -276,7 +276,7 @@ install(TARGETS btop RUNTIME)
 install(FILES "btop.desktop" DESTINATION "share/applications")
 install(FILES "Img/icon.png" DESTINATION "share/icons/hicolor/48x48/apps" RENAME "btop.png")
 install(FILES "Img/icon.svg" DESTINATION "share/icons/hicolor/scalable/apps" RENAME "btop.svg")
-install(DIRECTORY "themes" DESTINATION "share/btop")
+install(DIRECTORY "themes" DESTINATION "${CMAKE_INSTALL_DATADIR}/tmfmc")
 
 include(CTest)
 if(BUILD_TESTING)

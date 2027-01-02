@@ -45,7 +45,7 @@ Terminal monitor for many-core and multi-GPU servers. Based on
 - Open **License** from the main menu for attribution and licensing information,
   including Scott Hanselman's MIT-licensed gputaskman telemetry.
 
-Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.1.0-1_amd64.deb` and launch with `tmfmc`.
+Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.1.1-1_amd64.deb` and launch with `tmfmc`.
 Configuration is stored in `${XDG_CONFIG_HOME:-~/.config}/tmfmc/tmfmc.conf`.
 CPU, GPU, memory and network graphs use Braille by default. The xterm desktop launcher uses the bundled FreeMono font at 13 points in UTF-8 mode and requests an initial size of 112 columns × 34 rows. For other terminal emulators, select a monospace font with Braille coverage.
 The GPU Taskmanager color scheme is used for new configurations.
@@ -66,6 +66,15 @@ cleared. Its chart history is retained with gaps until it reconnects.
 NVIDIA devices visible on PCI remain listed when NVML cannot open them.
 Handle errors report the NVML index separately because the index alone
 cannot identify a PCI address.
+
+Readings that fail or that the driver reports as a placeholder are shown as
+`n/a` in the dashboard and in the detail view, never as the last or an
+impossible value. With several GPUs the PCIe rates are measured in turns,
+because NVML needs about 20 ms per direction; the device page names the age of
+the shown rate. The chart footer names the actual sample rate if GPUs answer
+slowly. If a driver call hangs, `q` still ends TMFMC.
+With MIG, process memory is the sum over the GPU instances of a device;
+the instances are not listed separately.
 
 ```sh
 make -j4 CXX=g++-14 CC=gcc-14 GPU_SUPPORT=true INTEL_GPU_SUPPORT=true RSMI_STATIC=false

@@ -129,7 +129,8 @@ namespace Mv {
 namespace Term {
 	extern atomic<bool> initialized;
 	extern atomic<int> width;
-	extern atomic<int> height;
+	extern atomic<int> height; //? Rows usable for boxes, without the key hint row if that is shown
+	extern atomic<int> rows;   //? Actual rows of the terminal
 	extern string fg, bg, current_tty;
 
 	extern const string hide_cursor;
@@ -148,6 +149,9 @@ namespace Term {
 
 	//* Returns true if terminal has been resized and updates width and height
 	bool refresh(bool only_check=false);
+
+	//* Reserve the last row for key hints unless the boxes need it. Called by Draw::calcSizes()
+	void fit_footer(const string& boxes, bool always_reserve);
 
 	//* Returns an array with the lowest possible width, height with current box config
 	auto get_min_size(const string& boxes) -> array<int, 2>;

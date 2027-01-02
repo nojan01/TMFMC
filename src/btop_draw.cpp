@@ -31,6 +31,7 @@ tab-size = 4
 
 #include "btop_config.hpp"
 #include "btop_draw.hpp"
+#include "gpu_detail.hpp"
 #include "btop_input.hpp"
 #include "btop_log.hpp"
 #include "btop_menu.hpp"
@@ -1024,26 +1025,33 @@ namespace Cpu {
 					{b_y + cy + 1, b_x + 1, 1, 5, "gpu_detail:" + (gpus[i].pci_bus_id.empty() ? "select" : gpus[i].pci_bus_id)};
 				out += Mv::to(b_y + ++cy, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU";
 				if (gpus.size() > 1) out += rjust(to_string(i), 1 + (gpus.size() > 9));
+				//? A reading that failed in this cycle is shown as n/a with the same width, never as its last value
+				const auto& valid = gpus[i].valid;
+				if (gpus[i].supported_functions == Gpu::gpu_info_supported {
+						false, false, false, false, false, false, false, false, false, false, false, false})
+					out += " n/a";
 				if (gpus[i].supported_functions.gpu_utilization) {
 					out += ' ';
 					if (b_columns > 1) {
 					out += gpu_meters[i](safeVal(gpus[i].gpu_percent, "gpu-totals"s).back())
 						+ Theme::g("cpu").at(clamp(safeVal(gpus[i].gpu_percent, "gpu-totals"s).back(), 0ll, 100ll));
 					}
-					out += rjust(to_string(safeVal(gpus[i].gpu_percent, "gpu-totals"s).back()), 3) + Theme::c("main_fg") + '%';
+					out += valid.gpu_utilization
+						? rjust(to_string(safeVal(gpus[i].gpu_percent, "gpu-totals"s).back()), 3) + Theme::c("main_fg") + '%'
+						: Theme::c("main_fg") + "n/a ";
 					if (b_columns == 1)
 						out += ' ';
 				}
 				if (gpus[i].supported_functions.mem_used and gpus[i].supported_functions.mem_total and b_columns > 1) {
-					out += ' ' + Theme::c("inactive_fg") + graph_bg * 5 + Mv::l(5) + Theme::g("used").at(safeVal(gpus[i].gpu_percent, "gpu-vram-totals"s).back())
+					out += ' ' + Theme::c("inactive_fg") + graph_bg * 5 + Mv::l(5) + Theme::g("used").at(clamp(safeVal(gpus[i].gpu_percent, "gpu-vram-totals"s).back(), 0ll, 100ll))
 						+ gpu_mem_graphs[i](safeVal(gpus[i].gpu_percent, "gpu-vram-totals"s), data_same or redraw);
 				}
 				if (gpus[i].supported_functions.mem_used) {
 						out += Theme::c("main_fg")
-						+ rjust(floating_humanizer(gpus[i].mem_used, true), 5);
+						+ rjust(valid.mem_used ? floating_humanizer(gpus[i].mem_used, true) : "n/a", 5);
 				}
 				if (gpus[i].supported_functions.mem_total) {
-						out += Theme::c("inactive_fg") + '/' + Theme::c("main_fg") + ljust(floating_humanizer(gpus[i].mem_total, true), 4);
+						out += Theme::c("inactive_fg") + '/' + Theme::c("main_fg") + ljust(valid.mem_total ? floating_humanizer(gpus[i].mem_total, true) : "n/a", 4);
 				}
 				if (show_temps and gpus[i].supported_functions.temp_info) {
 					const auto [temp, unit] = celsius_to(gpus[i].temp.back(), temp_scale);
@@ -1052,11 +1060,13 @@ namespace Cpu {
 						out += Theme::c("inactive_fg") + graph_bg * 5 + Mv::l(5) + Theme::g("temp").at(clamp(gpus[i].temp.back() * 100 / gpus[i].temp_max, 0ll, 100ll))
 							+ gpu_temp_graphs[i](gpus[i].temp, data_same or redraw);
 					else out += Theme::g("temp").at(clamp(gpus[i].temp.back() * 100 / gpus[i].temp_max, 0ll, 100ll));
-					out += rjust(to_string(temp), 3) + Theme::c("main_fg") + unit;
+					out += valid.temp_info ? rjust(to_string(temp), 3) + Theme::c("main_fg") + unit : Theme::c("main_fg") + "n/a  ";
 				}
 				if (gpus[i].supported_functions.pwr_usage) {
 					out += ' ' + Theme::g("cached").at(clamp(safeVal(gpus[i].gpu_percent, "gpu-pwr-totals"s).back(), 0ll, 100ll))
-						+ fmt::format("{:>4.{}f}", gpus[i].pwr_usage / 1000.0, gpus[i].pwr_usage < 10'000 ? 2 : gpus[i].pwr_usage < 100'000 ? 1 : 0) + Theme::c("main_fg") + 'W';
+						+ (valid.pwr_usage
+							? fmt::format("{:>4.{}f}", gpus[i].pwr_usage / 1000.0, gpus[i].pwr_usage < 10'000 ? 2 : gpus[i].pwr_usage < 100'000 ? 1 : 0) + Theme::c("main_fg") + 'W'
+							: Theme::c("main_fg") + " n/a ");
 				}
 
 				if (cy > b_height - 1) break;
@@ -1169,6 +1179,10 @@ namespace Gpu {
 
 		//* General GPU info
 		int rows_used = 1;
+		const auto& supported = gpu.supported_functions;
+		const auto& valid = gpu.valid; //? Failed readings are shown as n/a with the same width, never as their last value
+		if (not (supported.gpu_utilization or supported.pwr_usage or supported.mem_total or supported.mem_used or supported.gpu_clock))
+			out += Mv::to(y + 1, x + 2) + Theme::c("main_fg") + Fx::ub + uresize("n/a: no readings from this GPU", max(0, width - 4));
 		//? Gpu graph, meter & clock speed
 		if (gpu.supported_functions.gpu_utilization) {
 			out += Fx::ub + Mv::to(y + rows_used, x + 1) + graph_upper(safeVal(gpu.gpu_percent, "gpu-totals"s), (data_same or redraw[index]));
@@ -1176,21 +1190,23 @@ namespace Gpu {
 				out += Mv::to(y + rows_used + graph_up_height, x + 1) + graph_lower(safeVal(gpu.gpu_percent, "gpu-totals"s), (data_same or redraw[index]));
 
 			out += Mv::to(b_y + rows_used, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU " + gpu_meter(safeVal(gpu.gpu_percent, "gpu-totals"s).back())
-				+ Theme::g("cpu").at(clamp(safeVal(gpu.gpu_percent, "gpu-totals"s).back(), 0ll, 100ll)) + rjust(to_string(safeVal(gpu.gpu_percent, "gpu-totals"s).back()), 5) + Theme::c("main_fg") + '%';
+				+ Theme::g("cpu").at(clamp(safeVal(gpu.gpu_percent, "gpu-totals"s).back(), 0ll, 100ll)) + (valid.gpu_utilization
+					? rjust(to_string(safeVal(gpu.gpu_percent, "gpu-totals"s).back()), 5) + Theme::c("main_fg") + '%'
+					: Theme::c("main_fg") + "  n/a ");
 
 			//? Temperature graph, I assume the device supports utilization if it supports temperature
 			if (show_temps) {
 				const auto [temp, unit] = celsius_to(gpu.temp.back(), temp_scale);
 				out += ' ' + Theme::c("inactive_fg") + graph_bg * 6 + Mv::l(6) + Theme::g("temp").at(clamp(gpu.temp.back() * 100 / gpu.temp_max, 0ll, 100ll))
 					+ temp_graph(gpu.temp, data_same or redraw[index]);
-				out += rjust(to_string(temp), 4) + Theme::c("main_fg") + unit;
+				out += valid.temp_info ? rjust(to_string(temp), 4) + Theme::c("main_fg") + unit : Theme::c("main_fg") + " n/a  ";
 			}
 			out += Theme::c("div_line") + Symbols::v_line;
 			rows_used++;
 		}
 
 		if (gpu.supported_functions.gpu_clock) {
-			string clock_speed_string = to_string(gpu.gpu_clock_speed);
+			string clock_speed_string = valid.gpu_clock ? to_string(gpu.gpu_clock_speed) : "n/a";
 			out += Mv::to(b_y, b_x + b_width - 12) + Theme::c("div_line") + Symbols::h_line*(5-clock_speed_string.size())
 				+ Symbols::title_left + Fx::b + Theme::c("title") + clock_speed_string + " MHz" + Fx::ub + Theme::c("div_line") + Symbols::title_right;
 		}
@@ -1199,26 +1215,28 @@ namespace Gpu {
 		if (gpu.supported_functions.pwr_usage) {
 			out += Mv::to(b_y + rows_used, b_x + 1) + Theme::c("main_fg") + Fx::b + "PWR " + pwr_meter(safeVal(gpu.gpu_percent, "gpu-pwr-totals"s).back())
 				+ Theme::g("cached").at(clamp(safeVal(gpu.gpu_percent, "gpu-pwr-totals"s).back(), 0ll, 100ll))
-				+ fmt::format("{:>5.{}f}", gpu.pwr_usage / 1000.0, gpu.pwr_usage < 10'000 ? 2 : gpu.pwr_usage < 100'000 ? 1 : 0) + Theme::c("main_fg") + 'W';
+				+ (valid.pwr_usage
+					? fmt::format("{:>5.{}f}", gpu.pwr_usage / 1000.0, gpu.pwr_usage < 10'000 ? 2 : gpu.pwr_usage < 100'000 ? 1 : 0) + Theme::c("main_fg") + 'W'
+					: Theme::c("main_fg") + "  n/a ");
 			if (gpu.supported_functions.pwr_state and gpu.pwr_state != 32) // NVML_PSTATE_UNKNOWN; unsupported or non-nvidia card
-				out += std::string(" P-state: ") + (gpu.pwr_state > 9 ? "" : " ") + 'P' + Theme::g("cached").at(clamp(gpu.pwr_state, 0ll, 100ll)) + to_string(gpu.pwr_state);
+				out += not valid.pwr_state ? " P-state: n/a" : std::string(" P-state: ") + (gpu.pwr_state > 9 ? "" : " ") + 'P' + Theme::g("cached").at(clamp(gpu.pwr_state, 0ll, 100ll)) + to_string(gpu.pwr_state);
 			rows_used++;
 		}
 
 		//? Encode and Decode meters
 		bool drawnEncDec = gpu.supported_functions.encoder_utilization and gpu.supported_functions.decoder_utilization;
 		if (drawnEncDec) {
-			out += Mv::to(b_y + rows_used, b_x +1) + Theme::c("main_fg") + Fx::b + "ENC " + enc_meter(gpu.encoder_utilization)
-				+ Theme::g("cpu").at(clamp(gpu.encoder_utilization, 0ll, 100ll)) + rjust(to_string(gpu.encoder_utilization), 4) + Theme::c("main_fg") + '%'
-				+ Theme::c("div_line") + Symbols::v_line + Theme::c("main_fg") + Fx::b + "DEC " + enc_meter(gpu.decoder_utilization)
-				+ Theme::g("cpu").at(clamp(gpu.decoder_utilization, 0ll, 100ll)) + rjust(to_string(gpu.decoder_utilization), 4) + Theme::c("main_fg") + '%';
+			out += Mv::to(b_y + rows_used, b_x +1) + Theme::c("main_fg") + Fx::b + "ENC " + enc_meter(valid.encoder_utilization ? gpu.encoder_utilization : 0)
+				+ Theme::g("cpu").at(clamp(gpu.encoder_utilization, 0ll, 100ll)) + (valid.encoder_utilization ? rjust(to_string(gpu.encoder_utilization), 4) + Theme::c("main_fg") + '%' : Theme::c("main_fg") + " n/a ")
+				+ Theme::c("div_line") + Symbols::v_line + Theme::c("main_fg") + Fx::b + "DEC " + enc_meter(valid.decoder_utilization ? gpu.decoder_utilization : 0)
+				+ Theme::g("cpu").at(clamp(gpu.decoder_utilization, 0ll, 100ll)) + (valid.decoder_utilization ? rjust(to_string(gpu.decoder_utilization), 4) + Theme::c("main_fg") + '%' : Theme::c("main_fg") + " n/a ");
 			rows_used++;
 		}
 
 		if (gpu.supported_functions.mem_total or gpu.supported_functions.mem_used) {
 			out += Mv::to(b_y + rows_used, b_x);
 			if (gpu.supported_functions.mem_total and gpu.supported_functions.mem_used) {
-				string used_memory_string = floating_humanizer(gpu.mem_used);
+				string used_memory_string = valid.mem_used ? floating_humanizer(gpu.mem_used) : "n/a";
 
 				auto offset = (gpu.supported_functions.mem_total or gpu.supported_functions.mem_used)
 					* (1 + 2*(gpu.supported_functions.mem_total and gpu.supported_functions.mem_used) + 2*gpu.supported_functions.mem_utilization);
@@ -1229,29 +1247,29 @@ namespace Gpu {
 					+  Symbols::h_line + Theme::c("title") + "Used:" + Theme::c("div_line")
 					+  Symbols::h_line*(b_width/2+b_width%2-9-used_memory_string.size()) + Theme::c("title") + used_memory_string + Theme::c("div_line") + Symbols::h_line + Symbols::div_right
 					+  Mv::d(1) + Mv::l(b_width/2-1) + mem_used_graph(safeVal(gpu.gpu_percent, "gpu-vram-totals"s), (data_same or redraw[index]))
-					+  Mv::l(b_width-3) + Mv::u(1+2*gpu.supported_functions.mem_utilization) + Theme::c("main_fg") + Fx::b + "Total:" + rjust(floating_humanizer(gpu.mem_total), b_width/2-9) + Fx::ub
-					+  Mv::r(3) + rjust(to_string(safeVal(gpu.gpu_percent, "gpu-vram-totals"s).back()), 3) + '%';
+					+  Mv::l(b_width-3) + Mv::u(1+2*gpu.supported_functions.mem_utilization) + Theme::c("main_fg") + Fx::b + "Total:" + rjust(valid.mem_total ? floating_humanizer(gpu.mem_total) : "n/a", b_width/2-9) + Fx::ub
+					+  Mv::r(3) + (valid.mem_used and valid.mem_total ? rjust(to_string(safeVal(gpu.gpu_percent, "gpu-vram-totals"s).back()), 3) + '%' : "n/a ");
 
 				//? Memory utilization
 				if (gpu.supported_functions.mem_utilization)
 					out += Mv::l(b_width/2+6) + Mv::d(1) + Theme::c("div_line") + Symbols::div_left+Symbols::h_line + Theme::c("title") + "Utilization:" + Theme::c("div_line") + Symbols::h_line*(b_width/2-14) + Symbols::div_right
 						+  Mv::l(b_width/2)   + Mv::d(1) + mem_util_graph(gpu.mem_utilization_percent, (data_same or redraw[index]))
-						+  Mv::l(b_width/2-1) + Mv::u(1) + rjust(to_string(gpu.mem_utilization_percent.back()), 3) + '%';
+						+  Mv::l(b_width/2-1) + Mv::u(1) + (valid.mem_utilization ? rjust(to_string(gpu.mem_utilization_percent.back()), 3) + '%' : "n/a ");
 
 				//? Memory clock speed
 				if (gpu.supported_functions.mem_clock) {
-					string clock_speed_string = to_string(gpu.mem_clock_speed);
+					string clock_speed_string = valid.mem_clock ? to_string(gpu.mem_clock_speed) : "n/a";
 					out += Mv::to(b_y + rows_used, b_x + b_width/2 - 11) + Theme::c("div_line") + Symbols::h_line*(5-clock_speed_string.size())
 						+ Symbols::title_left + Fx::b + Theme::c("title") + clock_speed_string + " MHz" + Fx::ub + Theme::c("div_line") + Symbols::title_right;
 				}
 			} else {
 				out += Theme::c("main_fg") + Mv::r(1);
 				if (gpu.supported_functions.mem_total)
-					out += "VRAM total:" + rjust(floating_humanizer(gpu.mem_total), b_width/(1 + gpu.supported_functions.mem_clock)-14);
-				else out += "VRAM usage:" + rjust(floating_humanizer(gpu.mem_used), b_width/(1 + gpu.supported_functions.mem_clock)-14);
+					out += "VRAM total:" + rjust(valid.mem_total ? floating_humanizer(gpu.mem_total) : "n/a", b_width/(1 + gpu.supported_functions.mem_clock)-14);
+				else out += "VRAM usage:" + rjust(valid.mem_used ? floating_humanizer(gpu.mem_used) : "n/a", b_width/(1 + gpu.supported_functions.mem_clock)-14);
 
 				if (gpu.supported_functions.mem_clock)
-					out += "   VRAM clock:" + rjust(to_string(gpu.mem_clock_speed) + " MHz", b_width/2-13);
+					out += "   VRAM clock:" + rjust((valid.mem_clock ? to_string(gpu.mem_clock_speed) : "n/a") + " MHz", b_width/2-13);
 			}
 		}
 
@@ -1261,9 +1279,9 @@ namespace Gpu {
 
 		//? PCIe link throughput
 		// Negative RX/TX means that they are manually disabled, not that they are unsupported
-		if (gpu.supported_functions.pcie_txrx and not (gpu.pcie_rx < 0 or gpu.pcie_tx < 0)) {
-			string tx_string = floating_humanizer(gpu.pcie_tx, 0, 1, 0, 1);
-			string rx_string = floating_humanizer(gpu.pcie_rx, 0, 1, 0, 1);
+		if (gpu.supported_functions.pcie_txrx and (not valid.pcie_txrx or not (gpu.pcie_rx < 0 or gpu.pcie_tx < 0))) {
+			string tx_string = gpu.pcie_tx < 0 ? "n/a" : floating_humanizer(gpu.pcie_tx, 0, 1, 0, 1);
+			string rx_string = gpu.pcie_rx < 0 ? "n/a" : floating_humanizer(gpu.pcie_rx, 0, 1, 0, 1);
 			out += Mv::to(b_y + height - 3, b_x+2) + Theme::c("div_line")
 				+ Symbols::title_left_down + Theme::c("title") + Fx::b + "TX:" + Fx::ub + Theme::c("div_line") + Symbols::title_right_down + Symbols::h_line*(b_width/2-9-tx_string.size())
 				+ Symbols::title_left_down + Theme::c("title") + Fx::b + tx_string + Fx::ub + Theme::c("div_line") + Symbols::title_right_down + (gpu.supported_functions.mem_total and gpu.supported_functions.mem_used ? Symbols::div_down : Symbols::h_line)
@@ -2309,6 +2327,7 @@ namespace Draw {
 		atomic_wait(Runner::active);
 		Config::unlock();
 		auto boxes = Config::getS("shown_boxes");
+		Term::fit_footer(boxes, GpuDetail::active);
 		auto cpu_bottom = Config::getB("cpu_bottom");
 		auto mem_below_net = Config::getB("mem_below_net");
 		auto proc_left = Config::getB("proc_left");

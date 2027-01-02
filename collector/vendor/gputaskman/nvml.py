@@ -186,8 +186,8 @@ class Nvml:
             if reasons is None:
                 throttle_reasons_fn = getattr(N, "nvmlDeviceGetCurrentClocksThrottleReasons", None)
                 reasons = self._read(throttle_reasons_fn, h) if throttle_reasons_fn is not None else None
-            if reasons:
-                d.throttle = [n for bit, n in _THROTTLE.items() if reasons & bit]
+            # TMFMC: None means unknown, an empty list means not throttled.
+            d.throttle = None if reasons is None else [n for bit, n in _THROTTLE.items() if reasons & bit]
             cc = self._read(N.nvmlDeviceGetCudaComputeCapability, h)
             if cc:
                 d.compute_cap = f"{cc[0]}.{cc[1]}"

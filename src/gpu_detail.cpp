@@ -14,6 +14,7 @@
 #ifdef __linux__
 #include <cerrno>
 #include <csignal>
+#include <cstring>
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -43,24 +44,44 @@ static int previous_width = 0;
 static std::string selected, buffer, error;
 static int page = 0, mode = 0;
 static auto last_sample = std::chrono::steady_clock::now();
+static double sample_interval = 1.0; // Measured seconds between the last two frames
 #ifdef __linux__
 static pid_t child = -1;
 static int output_fd = -1, error_fd = -1;
 static std::string stderr_text;
+// Collectors that did not even end after SIGKILL, i.e. blocked inside a driver call.
+static std::vector<pid_t> abandoned;
+static constexpr size_t max_abandoned = 4;
+
+static bool reaped(pid_t pid, int* status = nullptr) {
+	const auto waited = waitpid(pid, status, WNOHANG);
+	return waited == pid or (waited < 0 and errno == ECHILD);
+}
+
+static bool reaped_within(pid_t pid, int milliseconds) {
+	for (int waited = 0; not reaped(pid); waited += 25) {
+		if (waited >= milliseconds) return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds(25));
+	}
+	return true;
+}
+
+static void reap_abandoned() {
+	std::erase_if(abandoned, [](pid_t pid) { return reaped(pid); });
+}
 #endif
 
 void shutdown() {
 #ifdef __linux__
 	if (child > 0) {
 		kill(child, SIGTERM);
-		for (int i = 0; i < 20; ++i) {
-			auto waited = waitpid(child, nullptr, WNOHANG);
-			if (waited == child or (waited < 0 and errno == ECHILD)) { child = -1; break; }
-			std::this_thread::sleep_for(std::chrono::milliseconds(25));
-		}
-		if (child > 0) {
+		if (not reaped_within(child, 500)) {
 			kill(child, SIGKILL);
-			while (waitpid(child, nullptr, 0) < 0 and errno == EINTR) {}
+			// Never wait without limit: the kernel delays SIGKILL while a driver call is blocked.
+			if (not reaped_within(child, 250)) {
+				Logger::warning("GPU collector {} does not end, it is blocked in the GPU driver.", child);
+				abandoned.push_back(child);
+			}
 		}
 	}
 	child = -1;
@@ -74,6 +95,11 @@ static void start() {
 	error.clear(); buffer.clear(); decoder = Decoder{};
 #ifdef __linux__
 	stderr_text.clear();
+	reap_abandoned();
+	if (abandoned.size() >= max_abandoned) {
+		error = fmt::format("{} GPU collectors are blocked in the GPU driver; not starting another one.", abandoned.size());
+		return;
+	}
 	// Absolute installed locations, plus a path relative to the build executable.
 	std::error_code ec;
 	auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
@@ -100,7 +126,8 @@ static void start() {
 	auto parent_pid = std::to_string(getpid());
 	const auto collector_python = std::filesystem::path(script).parent_path() / "python";
 	std::string python = std::filesystem::exists(collector_python) ? collector_python.string() : "/usr/bin/python3";
-	std::array<char*, 7> args{python.data(), const_cast<char*>("-I"),
+	// -B: as root, Python would otherwise write bytecode files below /usr/share.
+	std::array<char*, 8> args{python.data(), const_cast<char*>("-I"), const_cast<char*>("-B"),
 		const_cast<char*>("-u"), script.data(), const_cast<char*>("--parent-pid"), parent_pid.data(), nullptr};
 	int rc = posix_spawn(&child, args[0], &actions, nullptr, args.data(), environ);
 	posix_spawn_file_actions_destroy(&actions);
@@ -117,6 +144,7 @@ static void start() {
 		return;
 	}
 	last_sample = std::chrono::steady_clock::now();
+	sample_interval = 1.0;
 #else
 	error = "GPUTaskman detail collector is currently available on Linux only.";
 #endif
@@ -162,6 +190,7 @@ static std::string safe_text(std::string text) {
 
 static void poll() {
 #ifdef __linux__
+	if (not abandoned.empty()) reap_abandoned();
 	if (child < 0) return;
 	char bytes[4096];
 	// Bound work per refresh; a driver/worker cannot freeze the terminal render loop.
@@ -171,7 +200,12 @@ static void poll() {
 		buffer.append(bytes, size_t(count));
 		size_t end;
 		while ((end = buffer.find('\n')) != std::string::npos) {
-			if (decoder.line(buffer.substr(0, end))) last_sample = std::chrono::steady_clock::now();
+			const bool first = not decoder.has_frame;
+			if (decoder.line(buffer.substr(0, end))) {
+				const auto now = std::chrono::steady_clock::now();
+				if (not first) sample_interval = std::chrono::duration<double>(now - last_sample).count();
+				last_sample = now;
+			}
 			buffer.erase(0, end + 1);
 			if (decoder.invalid_frame) { error = "Invalid GPU collector frame."; shutdown(); return; }
 		}
@@ -186,7 +220,10 @@ static void poll() {
 	int status = 0;
 	if (waitpid(child, &status, WNOHANG) == child) {
 		child = -1;
-		error = "GPU collector exited: " + safe_text(stderr_text);
+		error = fmt::format("GPU collector exited ({}): {}",
+			WIFSIGNALED(status) ? fmt::format("signal {}, {}", WTERMSIG(status), strsignal(WTERMSIG(status)))
+				: fmt::format("status {}", WEXITSTATUS(status)),
+			stderr_text.empty() ? "no error output" : safe_text(stderr_text));
 		Logger::warning("{}", error);
 		shutdown();
 	}
@@ -249,7 +286,7 @@ std::string draw(bool redraw) {
 		return finish();
 	}
 	const auto age = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - last_sample).count();
-	if (age > 5) {
+	if (age > response_limit(decoder.has_frame, sample_interval)) {
 		line(4, 2, "Collector is not responding. Old readings are hidden; press r to retry.", "title");
 		return finish();
 	}
@@ -308,7 +345,7 @@ std::string draw(bool redraw) {
 	const int section_row = 6 + std::max(1, visible_status + int(more_status));
 	constexpr std::string_view navigation = "Esc Back | Tab Next GPU | ";
 	hints(height, navigation, "inactive_fg");
-	line(height, 2 + int(navigation.size()), fmt::format("Braille history: 1 sample/s, up to {} samples", history_limit), "inactive_fg");
+	line(height, 2 + int(navigation.size()), fmt::format("Braille history: {}, up to {} samples", sample_rate(sample_interval), history_limit), "inactive_fg");
 	if (not device.present) {
 		line(section_row + 1, 2, "GPU disconnected. History is retained; no current readings.", "title");
 		return finish();

@@ -96,7 +96,7 @@ namespace Global {
 		{"#12aabd", "  █    █   █  █      █   █   ████"},
 		{"#12aabd", "                                 "},
 	};
-	const string Version = "1.1.0";
+	const string Version = "1.1.1";
 
 	int coreCount;
 	string overlay;
@@ -157,10 +157,10 @@ void term_resize(bool force) {
 	auto min_size = Term::get_min_size(boxes);
 	auto minWidth = min_size.at(0), minHeight = min_size.at(1);
 
-	while (not force or (Term::width < minWidth or Term::height < minHeight)) {
+	while (not force or (Term::width < minWidth or Term::rows < minHeight)) {
 		sleep_ms(100);
-		if (Term::width < minWidth or Term::height < minHeight) {
-			int width = Term::width, height = Term::height;
+		if (Term::width < minWidth or Term::rows < minHeight) {
+			int width = Term::width, height = Term::rows;
 			cout << fmt::format("{clear}{fg_white}"
 					"{mv1}Terminal size too small:"
 					"{mv2} Width = {fg_width}{width} {fg_white}Height = {fg_height}{height}"
@@ -214,27 +214,36 @@ void clean_quit(int sig) {
 	if (Global::quitting) return;
 	Global::quitting = true;
 	Runner::stop();
+	bool runner_finished = true;
 	if (Global::_runner_started) {
 	#if defined __APPLE__ || defined __OpenBSD__ || defined __NetBSD__
 		if (pthread_join(Runner::runner_id, nullptr) != 0) {
 			Logger::warning("Failed to join _runner thread on exit!");
+			runner_finished = false;
 		}
 	#else
-		constexpr struct timespec ts { .tv_sec = 5, .tv_nsec = 0 };
+		//? The timeout is absolute
+		struct timespec ts {};
+		clock_gettime(CLOCK_REALTIME, &ts);
+		ts.tv_sec += 1;
 		if (pthread_timedjoin_np(Runner::runner_id, nullptr, &ts) != 0) {
 			Logger::warning("Failed to join _runner thread on exit!");
+			runner_finished = false;
 		}
 	#endif
 	}
 
 	GpuDetail::shutdown();
 #ifdef GPU_SUPPORT
-	Gpu::Nvml::shutdown();
-	Gpu::Rsmi::shutdown();
-	Gpu::Asysfs::shutdown();
+	//? A runner thread hanging in a driver call still uses the libraries and could block these calls as well
+	if (runner_finished) {
+		Gpu::Nvml::shutdown();
+		Gpu::Rsmi::shutdown();
+		Gpu::Asysfs::shutdown();
 	#ifdef __APPLE__
-	Gpu::AppleSilicon::shutdown();
+		Gpu::AppleSilicon::shutdown();
 	#endif
+	}
 #endif
 
 
@@ -511,12 +520,14 @@ namespace Runner {
 			try {
 				if (redraw and not GpuDetail::active) {
 					Input::mouse_mappings.clear();
+					if (Term::height < Term::rows) {
 					Input::mouse_mappings["gpu_detail:"] =
 						{Term::height + 1, int(Draw::shortcut_footer.find("g/G detail")) + 1, 1, 10};
 #if defined(GPU_SUPPORT)
 					Input::mouse_mappings["5"] =
 						{Term::height + 1, int(Draw::shortcut_footer.find("5 gpu")) + 1, 1, 5};
 #endif
+					}
 				}
 				if (GpuDetail::active) {
 					if (not pause_output) output += GpuDetail::draw(redraw);
@@ -729,7 +740,7 @@ namespace Runner {
 			}
 
             // Local UI change (c) 2026 Norbert Jander: persistent keyboard hints.
-            if (not pause_output and conf.overlay.empty()) {
+            if (not pause_output and conf.overlay.empty() and Term::height < Term::rows) {
                 const string hint_text = GpuDetail::active
 					? string{"Esc Back | Tab GPU | c Charts | i Device | p Processes | <- -> Page | r Retry | q Quit"}
 					: string{Draw::shortcut_footer};
@@ -750,6 +761,12 @@ namespace Runner {
 		return {};
 	}
 	//? ------------------------------------------ Secondary thread end -----------------------------------------------
+
+	//* True if the current run has not finished for 30s, e.g. because of a hanging GPU driver
+	static uint64_t started_at = 0;
+	static bool stalled() {
+		return active and started_at != 0 and uptime_micros() - started_at >= 30'000'000;
+	}
 
 	//* Runs collect and draw in a secondary thread, unlocks and locks config to update cached values
 	void run(const string& box, bool no_update, bool force_redraw) {
@@ -786,6 +803,7 @@ namespace Runner {
 
 			if (Menu::active and not current_conf.background_update) Global::overlay.clear();
 
+			started_at = uptime_micros();
 			thread_trigger();
 			atomic_wait_for(active, false, 10);
 		}
@@ -805,7 +823,8 @@ namespace Runner {
 			Global::exit_error_msg = "Runner thread died unexpectedly!";
 			clean_quit(1);
 		} else if (is_runner_busy) {
-			atomic_wait_for(active, true, 30'000);
+			//? Don't keep the user waiting for a hanging driver call when quitting
+			atomic_wait_for(active, true, Global::quitting ? 2'000 : 30'000);
 			if (active) {
 				set_active(false);
 				if (Global::quitting) {
@@ -1039,7 +1058,7 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 	//? Check for valid terminal dimensions
 	{
 		int t_count = 0;
-		while (Term::width <= 0 or Term::width > 10000 or Term::height <= 0 or Term::height > 10000) {
+		while (Term::width <= 0 or Term::width > 10000 or Term::rows <= 0 or Term::rows > 10000) {
 			sleep_ms(10);
 			Term::refresh();
 			if (++t_count == 100) {
@@ -1104,7 +1123,7 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 
 	{
 		const auto [x, y] = Term::get_min_size(Config::getS("shown_boxes"));
-		if (Term::height < y or Term::width < x) {
+		if (Term::rows < y or Term::width < x) {
 			pthread_sigmask(SIG_SETMASK, &Input::signal_mask, &mask);
 			term_resize(true);
 			pthread_sigmask(SIG_SETMASK, &mask, nullptr);
@@ -1172,12 +1191,20 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 			}
 
 			//? Update clock if needed
-			if (not GpuDetail::active and Draw::update_clock() and not Menu::active) {
+			if (not GpuDetail::active and not Runner::active and Draw::update_clock() and not Menu::active) {
 				Runner::run("clock");
 			}
 
 			//? Start secondary collect & draw thread at the interval set by <update_ms> config value
-			if (time_ms() >= future_time and not Global::resized) {
+			if (time_ms() >= future_time and not Global::resized and Runner::active and not Runner::stalled()) {
+				//? Still busy with the last run, keep handling input in the meantime
+				future_time = time_ms() + 50;
+			}
+			else if (time_ms() >= future_time and not Global::resized) {
+				if (Runner::stalled()) {
+					Global::exit_error_msg = "Runner thread stalled for 30s, exiting.";
+					clean_quit(1);
+				}
 				Runner::run("all");
 				update_ms = refresh_interval();
 				future_time = time_ms() + update_ms;
@@ -1196,10 +1223,17 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 				}
 				//? Poll for input and process any input detected
 				else if (Input::poll(min((uint64_t)1000, future_time - current_time))) {
-					if (not Runner::active) Config::unlock();
+					const auto key = Input::get();
+					//? Most actions wait for the runner thread. If that hangs in a driver call only allow to quit
+					atomic_wait_for(Runner::active, true, 2000);
+					if (Runner::active) {
+						if (key == "q" and not Config::getB("proc_filtering")) clean_quit(0);
+						continue;
+					}
+					Config::unlock();
 
-					if (Menu::active) Menu::process(Input::get());
-					else Input::process(Input::get());
+					if (Menu::active) Menu::process(key);
+					else Input::process(key);
 				}
 
 				//? Break the loop at 1000ms intervals or if input polling was interrupted

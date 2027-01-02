@@ -149,6 +149,8 @@ namespace Gpu {
 				 pcie_txrx = true,
 				 encoder_utilization = true,
 				 decoder_utilization = true;
+
+		bool operator==(const gpu_info_supported&) const = default;
 	};
 
 	//* Per-device container for GPU info
@@ -159,11 +161,11 @@ namespace Gpu {
 			{"gpu-vram-totals", {}},
 			{"gpu-pwr-totals", {}},
 		};
-		unsigned int gpu_clock_speed; // MHz
+		unsigned int gpu_clock_speed = 0; // MHz
 
-		long long pwr_usage; // mW
+		long long pwr_usage = 0; // mW
 		long long pwr_max_usage = 255000;
-		long long pwr_state;
+		long long pwr_state = 32; // 32 = unknown
 
 		deque<long long> temp = {0};
 		long long temp_max = 110;
@@ -180,6 +182,8 @@ namespace Gpu {
 		long long decoder_utilization = 0;
 
 		gpu_info_supported supported_functions;
+		gpu_info_supported valid;    // supported readings that succeeded in the current cycle
+		gpu_info_supported previous; // the same for the previous cycle, used to log transitions only
 
 		// vector<proc_info> graphics_processes = {}; // TODO
 		// vector<proc_info> compute_processes = {};

@@ -370,9 +370,8 @@ install:
 	@$(call green,Installing doc to: $(WHITE)$(DESTDIR)$(PREFIX)/share/doc/btop)
 	@mkdir -p $(DESTDIR)$(PREFIX)/share/doc/btop
 	@cp -p README.md $(DESTDIR)$(PREFIX)/share/doc/btop
-	@mkdir -p $(DESTDIR)$(PREFIX)/share/btop
-	@$(call green,Installing themes to: $(WHITE)$(DESTDIR)$(PREFIX)/share/btop/themes)
-	@cp -pr themes $(DESTDIR)$(PREFIX)/share/btop
+	@$(call green,Installing themes to: $(WHITE)$(DESTDIR)$(PREFIX)/share/tmfmc/themes)
+	@cp -pr themes $(DESTDIR)$(PREFIX)/share/tmfmc
 	@$(call green,Installing desktop entry to: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/applications/btop.desktop)
 	@mkdir -p $(DESTDIR)$(PREFIX)/share/applications/
 	@cp -p btop.desktop $(DESTDIR)$(PREFIX)/share/applications/btop.desktop
@@ -406,8 +405,8 @@ setcap:
 uninstall:
 	@$(call red,Removing: ,$(WHITE)$(DESTDIR)$(PREFIX)/bin/btop)
 	@rm -rfv $(DESTDIR)$(PREFIX)/bin/btop
-	@$(call red,Removing: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/btop)
-	@rm -rfv $(DESTDIR)$(PREFIX)/share/btop
+	@$(call red,Removing: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/tmfmc)
+	@rm -rfv $(DESTDIR)$(PREFIX)/share/tmfmc
 	@$(call red,Removing: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/applications/btop.desktop)
 	@rm -rfv $(DESTDIR)$(PREFIX)/share/applications/btop.desktop
 	@$(call red,Removing: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps/btop.png)

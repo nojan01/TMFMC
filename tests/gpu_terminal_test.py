@@ -46,13 +46,16 @@ def expect(fd, marker, timeout=4):
     return output
 
 
-def test_terminal(binary, root):
+def test_terminal(binary, library, root):
     (root / "bin").mkdir()
     (root / "collector").mkdir()
     exe = root / "bin/tmfmc"
     shutil.copy(binary, exe)
     (root / "collector/gpu_collector.py").write_text(COLLECTOR)
-    env = dict(os.environ, HOME=str(root), XDG_CONFIG_HOME=str(root), TERM="xterm-256color")
+    # "g" opens the first GPU of the dashboard, so that has to be Fixture1 on every host.
+    shutil.copy(library, root / "libnvidia-ml.so.1")
+    env = dict(os.environ, HOME=str(root), XDG_CONFIG_HOME=str(root), TERM="xterm-256color",
+               LD_LIBRARY_PATH=str(root))
     master, slave = pty.openpty()
     try:
         termios.tcsetwinsize(slave, (34, 112))
@@ -107,4 +110,4 @@ def test_terminal(binary, root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        test_terminal(sys.argv[1], Path(directory))
+        test_terminal(sys.argv[1], sys.argv[2], Path(directory))
