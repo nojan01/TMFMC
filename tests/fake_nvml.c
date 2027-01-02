@@ -6,6 +6,7 @@
 //   invalid  1: return placeholder values     total0   1: total memory is 0
 //   over     1: more memory used than present
 //   reset    1: a lost GPU only returns after the NVML session was restarted
+//   absent   bit mask of GPUs without a device handle
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <signal.h>
@@ -51,12 +52,13 @@ static int reading(void* device, uint* out, uint value) {
 }
 
 const char* nvmlErrorString(int result) { return result == GPU_IS_LOST ? "GPU is lost" : "simulated error"; }
-int nvmlInit(void) { ++sessions; return OK; }
-int nvmlInitWithFlags(uint flags) { (void)flags; return nvmlInit(); }
+int nvmlInit_v2(void) { ++sessions; return OK; }
+int nvmlInit(void) { return setting("lost", 0) ? GPU_IS_LOST : nvmlInit_v2(); }
+int nvmlInitWithFlags(uint flags) { (void)flags; return nvmlInit_v2(); }
 int nvmlShutdown(void) { if (--sessions == 0) was_lost = 0; return OK; }
 int nvmlDeviceGetCount(uint* count) { *count = setting("gpus", 2); return OK; }
 int nvmlDeviceGetCount_v2(uint* count) { return nvmlDeviceGetCount(count); }
-int nvmlDeviceGetHandleByIndex(uint index, void** device) { *device = (void*)(uintptr_t)(index + 1); return OK; }
+int nvmlDeviceGetHandleByIndex(uint index, void** device) { if (setting("absent", 0) >> index & 1) return GPU_IS_LOST; *device = (void*)(uintptr_t)(index + 1); return OK; }
 int nvmlDeviceGetHandleByIndex_v2(uint index, void** device) { return nvmlDeviceGetHandleByIndex(index, device); }
 int nvmlDeviceGetHandleByPciBusId_v2(const char* address, void** device) {
 	uint domain, bus;

@@ -508,8 +508,26 @@ class NvmlSamplingTests(unittest.TestCase):
             return SimpleNamespace(gpu=50 + handle, memory=1)
 
         clock = [1000.0]
-        api = self.api(
+        unsupported = self.Error(3)
+
+        class Driver:
+            def __init__(self, **functions):
+                for name, function in functions.items():
+                    function.__name__ = name
+                    setattr(self, name, function)
+
+            def __getattr__(self, name):
+                if name.startswith("NVML_"):
+                    return 0
+
+                def query(*args):
+                    raise unsupported
+                query.__name__ = name
+                return query
+
+        api = Driver(
             nvmlInit=init, nvmlShutdown=shutdown, nvmlDeviceGetCount=lambda: 2,
+            nvmlDeviceGetMemoryInfo=lambda handle, *version: SimpleNamespace(total=8 << 30, used=1 << 30, free=7 << 30),
             nvmlDeviceGetHandleByIndex=lambda index: index + 1,
             nvmlDeviceGetUtilizationRates=utilization,
             nvmlDeviceGetPciInfo=lambda handle: SimpleNamespace(busId=f"00000000:{handle:02X}:00.0"))

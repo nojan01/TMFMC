@@ -183,14 +183,26 @@ class DashboardTests(unittest.TestCase):
             terminal.wait(lambda text: text.count("52%") >= 2, timeout=5)
 
     def test_gpu_returns_after_a_reset(self):
-        # The first restart is immediate, GPU 1 is reset before it.
-        with self.start(config='shown_boxes = "cpu gpu0 gpu1"\nupdate_ms = 1500\n') as terminal:
+        # The first restart is immediate, GPU 1 is reset before it. GPU 2 never worked.
+        self.gpus(gpus=3, absent=4)
+        with self.start(config='shown_boxes = "cpu gpu0 gpu1"\nshow_gpu_info = "Off"\nupdate_ms = 1500\n') as terminal:
+            terminal.wait("52%")
+            self.gpus(gpus=3, absent=4, reset=1, lost=2)
+            terminal.wait("n/a", timeout=5)
+            self.gpus(gpus=3, absent=4, reset=1)
+            shown = terminal.wait(lambda text: "52%" in text and "n/a" not in text, timeout=5)
+            self.assertIn("51%", shown)
+
+    def test_other_gpus_keep_their_readings_while_one_is_lost(self):
+        with self.start(config='shown_boxes = "cpu gpu0 gpu1"\nupdate_ms = 300\n') as terminal:
             terminal.wait("52%")
             self.gpus(reset=1, lost=2)
             terminal.wait("n/a", timeout=5)
-            self.gpus(reset=1)
-            shown = terminal.wait(lambda text: "52%" in text and "n/a" not in text, timeout=5)
-            self.assertIn("51%", shown)
+            with self.assertRaisesRegex(AssertionError, "not shown"):
+                terminal.wait(lambda text: "51%" not in text, timeout=2)
+            # A GPU that recovers on its own does not have to wait for the next restart.
+            self.gpus()
+            terminal.wait(lambda text: "n/a" not in text, timeout=5)
 
     def test_placeholder_values_are_not_shown_as_readings(self):
         self.gpus(invalid=1)

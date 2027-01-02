@@ -17,7 +17,8 @@ No Qt, Textual, stress tests, model inspection, local server probes or recording
 are included. The adapter `gpu_collector.py` emits only read-only device and
 process telemetry. It discards placeholder values above the limits in `LIMITS`,
 measures PCIe rates in turns on hosts with several GPUs, and lists each PCI address
-once, at most 128 devices. Driver libraries are never bundled.
+once, at most 128 devices. It uses a single NVML session, which it renews after a
+GPU was lost. Driver libraries are never bundled.
 
 The eight primary charts follow the Qt6 frontend's `METRICS` table at
 `nojan01/gputaskman-qt6`, commit `2cbf34a`. Intel unified video is a separate
