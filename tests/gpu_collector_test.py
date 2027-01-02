@@ -26,6 +26,28 @@ class AdapterTests(unittest.TestCase):
             self.assertFalse(local({41, 42}, {41, 42}, {41, 42}, 99))
             self.assertFalse(local({41, 42}, {41}, {41, 42}, 42))
 
+    def test_invalid_nvml_readings_are_unavailable(self):
+        from gputaskman import linux
+
+        gib = 1 << 30
+        unavailable = (1 << 64) - 1
+        api = MagicMock()
+        api.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(
+            total=8 * gib, used=unavailable, free=-1, reserved=None)
+        nvidia = collector.Nvidia.__new__(collector.Nvidia)
+        nvidia.ok, nvidia.handles = True, []
+        with patch.object(collector.nvml, "N", api):
+            device, denied = nvidia.one(0, "gpu")
+        metrics = {row[0]: row[1:] for row in collector.readings(device, denied)}
+        self.assertEqual(metrics["vram"], ("?", "unavailable", "%"))
+        self.assertIsNone(device.mem_free)
+        for value in (0xFFFFFFFF, -1, 101, float("nan"), True):
+            self.assertIsNone(linux._util_pct(value))
+        self.assertEqual(linux._util_pct(0), 0)
+        self.assertIsNone(collector.drm.parse_fdinfo(
+            "drm-driver: i915\ndrm-client-id: 7\ndrm-engine-render: -5 ns\n"
+            "drm-engine-video: 9 ns\n")["engines"])
+
     def test_partial_utf8_in_process_name(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

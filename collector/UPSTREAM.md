@@ -1,7 +1,7 @@
 # GPU telemetry subset
 
-Source: https://github.com/shanselman/gputaskman/tree/v0.8.0
-Commit: `214eb9303f60e5474348d2c56edc645befc524ce`
+Source: https://github.com/shanselman/gputaskman/tree/v0.9.0
+Commit: `c6f4819d220ca3cd3e366cb1d4e1af933a16edaf`
 License: MIT, copyright Scott Hanselman; see `vendor/LICENSE-gputaskman`.
 
 The files in `vendor/gputaskman/` provide Linux NVML, DRM/sysfs/perf telemetry
