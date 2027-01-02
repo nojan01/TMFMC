@@ -729,3 +729,8 @@ Fixed incorrect used and available memory for OSX | | 4461a43
 ## v1.0.13
 
 - Highlight GPU detail shortcuts in bold using the dashboard shortcut color in the header and both bottom rows.
+
+## v1.1.0
+
+- Update the Linux GPU telemetry backends to gputaskman 0.9.0. Invalid, negative or out-of-range driver readings are now reported as unavailable. Preserve TMFMC discovery diagnostics.
+- Start the Enterprise terminal line from 1.0.16. The desktop changes of 1.0.17 are not included.

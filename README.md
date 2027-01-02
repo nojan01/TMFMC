@@ -3,12 +3,19 @@
 Terminal monitor for many-core and multi-GPU servers. Based on
 [btop++ 1.4.8](https://github.com/aristocratos/btop/tree/v1.4.8).
 
+## Product lines
+
+- **Enterprise 1.1.x** (`main`): terminal application for servers, including AlmaLinux 9. Based on 1.0.16.
+- **Desktop 1.0.x** (`aphenaris`): desktop edition with automatic window sizing, from 1.0.17. Its published 1.0.17 RPM requires glibc 2.38+ and does not run on AlmaLinux 9.
+
+## Features
+
 - CPU-only view allocates more width to the CPU columns. On Linux, press `Shift+T` to switch between logical threads and physical cores. Use `v` / `V` to page through the active view. Physical core load is averaged across active sibling threads.
 - GPU-only view shows up to four detailed GPU panels per page, depending on terminal height. Use `y` / `Y` to change pages.
 - Press `5` or click `5 gpu` to toggle the GPU view. GPU detection depends on the driver and available metrics.
 - Click a GPU label/panel title or press `g` / `G` for GPUTaskman GPU details.
   In Vim mode, use Home/End instead of `g` / `G` to navigate the process list.
-  The read-only Linux collector uses the relevant upstream 0.8.0 telemetry
+  The read-only Linux collector uses the relevant upstream 0.9.0 telemetry
   modules, not Qt or the full GPUTaskman application. Use Tab/Shift+Tab to
   select a GPU (or click its PCI address), `c` for charts, `i` for device/provenance, `p` for GPU processes,
   left/right for pages, and Esc to return.
@@ -38,7 +45,7 @@ Terminal monitor for many-core and multi-GPU servers. Based on
 - Open **License** from the main menu for attribution and licensing information,
   including Scott Hanselman's MIT-licensed gputaskman telemetry.
 
-Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.16-1_amd64.deb` and launch with `tmfmc`.
+Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.1.0-1_amd64.deb` and launch with `tmfmc`.
 Configuration is stored in `${XDG_CONFIG_HOME:-~/.config}/tmfmc/tmfmc.conf`.
 CPU, GPU, memory and network graphs use Braille by default. The xterm desktop launcher uses the bundled FreeMono font at 13 points in UTF-8 mode and requests an initial size of 112 columns × 34 rows. For other terminal emulators, select a monospace font with Braille coverage.
 The GPU Taskmanager color scheme is used for new configurations.
