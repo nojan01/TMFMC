@@ -119,9 +119,11 @@ namespace Term {
 		return false;
 	}
 
-	// Local UI change (c) 2026 Norbert Jander: one row for key hints, if the boxes leave room for it.
+	// Local UI change (c) 2026 Norbert Jander: one row for key hints. At the minimum size the proc
+	// or mem box gives up a row for it; cpu, gpu and net cannot shrink below their minimum.
 	void fit_footer(const string& boxes, bool always_reserve) {
-		const bool reserve = rows > 1 and (always_reserve or rows - 1 >= get_min_size(boxes).at(1));
+		const int spare = boxes.contains("proc") or boxes.contains("mem") ? 1 : 0;
+		const bool reserve = rows > 1 and (always_reserve or rows - 1 >= get_min_size(boxes).at(1) - spare);
 		height = rows - (reserve ? 1 : 0);
 	}
 

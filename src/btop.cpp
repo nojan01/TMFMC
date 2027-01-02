@@ -521,11 +521,14 @@ namespace Runner {
 				if (redraw and not GpuDetail::active) {
 					Input::mouse_mappings.clear();
 					if (Term::height < Term::rows) {
-					Input::mouse_mappings["gpu_detail:"] =
-						{Term::height + 1, int(Draw::shortcut_footer.find("g/G detail")) + 1, 1, 10};
+						const auto hints = Draw::shortcut_footer(Term::width);
+						const auto map_hint = [&](const string& key, std::string_view label) {
+							if (const auto pos = hints.find(label); pos != std::string_view::npos)
+								Input::mouse_mappings[key] = {Term::height + 1, int(pos) + 1, 1, int(label.size())};
+						};
+						map_hint("gpu_detail:", "g/G detail");
 #if defined(GPU_SUPPORT)
-					Input::mouse_mappings["5"] =
-						{Term::height + 1, int(Draw::shortcut_footer.find("5 gpu")) + 1, 1, 5};
+						map_hint("5", "5 gpu");
 #endif
 					}
 				}
@@ -741,10 +744,7 @@ namespace Runner {
 
             // Local UI change (c) 2026 Norbert Jander: persistent keyboard hints.
             if (not pause_output and conf.overlay.empty() and Term::height < Term::rows) {
-                const string hint_text = GpuDetail::active
-					? string{"Esc Back | Tab GPU | c Charts | i Device | p Processes | <- -> Page | r Retry | q Quit"}
-					: string{Draw::shortcut_footer};
-                const auto hints = hint_text.substr(0, Term::width);
+                const auto hints = GpuDetail::active ? Draw::detail_footer(Term::width) : Draw::shortcut_footer(Term::width);
                 output += Mv::to(Term::height + 1, 1) + Theme::c("main_bg") + Draw::shortcut_hints(hints);
                 output += string(Term::width - hints.size(), ' ') + Fx::reset;
             }

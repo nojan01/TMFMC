@@ -70,8 +70,11 @@ namespace Draw {
 
 	string shortcut_hints(std::string_view text, const string& color = "main_fg");
 
-	inline constexpr std::string_view shortcut_footer =
-		"1 cpu v/V page T view  2 mem 3 net 4 proc 5 gpu g/G detail y/Y gpus d disk p/P preset ? q quit";
+	//* Longest version of the key hints that fits the width, always with help and quit (ASCII)
+	std::string_view shortcut_footer(int width);
+
+	//* The same for the GPU detail view
+	std::string_view detail_footer(int width);
 
 	//* Generate if needed and return the btop++ banner
 	string banner_gen(int y=0, int x=0, bool centered=false, bool redraw=false);

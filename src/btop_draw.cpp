@@ -137,13 +137,41 @@ namespace Symbols {
 
 namespace Draw {
 
+	template <size_t N>
+	static std::string_view fitting_hints(const array<std::string_view, N>& versions, int width) {
+		for (const auto& hints : versions)
+			if (cmp_less_equal(hints.size(), width)) return hints;
+		return versions.back().substr(0, max(0, width));
+	}
+
+	std::string_view shortcut_footer(int width) {
+		static constexpr array<std::string_view, 4> versions {
+			"1 cpu v/V page T view  2 mem 3 net 4 proc 5 gpu g/G detail y/Y gpus d disk p/P preset ? help q quit",
+			"1 cpu 2 mem 3 net 4 proc 5 gpu g/G detail v/V page p/P preset ? help q quit",
+			"1 cpu 2 mem 3 net 4 proc 5 gpu g/G detail ? help q quit",
+			"1-5 boxes g/G detail ? help q quit",
+		};
+		return fitting_hints(versions, width);
+	}
+
+	std::string_view detail_footer(int width) {
+		static constexpr array<std::string_view, 5> versions {
+			"Esc Back | Tab GPU | c Charts | i Device | p Processes | <- -> Page | r Retry | q Quit",
+			"Esc Back | Tab GPU | c Charts | i Device | p Processes | <- -> Page | q Quit",
+			"Esc Back | Tab GPU | c Charts | i Device | q Quit",
+			"Esc Back | Tab GPU | q Quit",
+			"Esc Back | q Quit",
+		};
+		return fitting_hints(versions, width);
+	}
+
 	string shortcut_hints(std::string_view text, const string& color) {
 		const auto& normal = Theme::c(color);
 		string result = normal;
 		while (not text.empty()) {
 			const auto end = text.find(' ');
 			const auto word = text.substr(0, end);
-			const bool shortcut = is_in(word, "1", "v/V", "T", "2", "3", "4", "5", "g/G", "y/Y", "d", "p/P", "?", "q",
+			const bool shortcut = is_in(word, "1", "1-5", "v/V", "T", "2", "3", "4", "5", "g/G", "y/Y", "d", "p/P", "?", "q",
 				"Esc", "Tab", "c", "i", "p", "<-", "->", "r");
 			if (shortcut) result += Theme::c("hi_fg") + Fx::b;
 			result += word;
@@ -575,6 +603,8 @@ namespace Cpu {
 	int graph_up_height, graph_low_height;
 	int graph_up_width, graph_low_width;
 	int gpu_meter_width;
+	int gpu_graph_width = 5;
+	bool gpu_watts_fit = true;
 	bool shown = true, redraw = true, mid_line = false;
 	string box;
 	vector<Draw::Graph> graphs_upper;
@@ -740,8 +770,21 @@ namespace Cpu {
 				gpu_mem_graphs.resize(gpus.size());
 				gpu_meters.resize(gpus.size());
 
-				// Shrink gpu graph width in small boxes to prevent line width extending past box border
-				auto gpu_graph_width = b_width < 42 ? 4 : 5;
+				// Local UI change (c) 2026 Norbert Jander: shrink the graphs, then leave out graphs and watts,
+				// until the widest line fits and no longer overwrites the box border.
+				const int id_width = gpus.size() > 9 ? 2 : gpus.size() > 1 ? 1 : 0;
+				const auto line_width = [&](const Gpu::gpu_info& gpu, int graph) {
+					const auto& has = gpu.supported_functions;
+					return 3 + id_width + 5 * has.gpu_utilization + (has.mem_used and has.mem_total and graph > 0 ? graph + 1 : 0)
+						+ 5 * has.mem_used + 5 * has.mem_total + (has.temp_info and show_temps ? 6 + graph : 0)
+						+ (has.pwr_usage and gpu_watts_fit ? 6 : 0);
+				};
+				const auto fits = [&] {
+					return rng::all_of(gpus, [&](const auto& gpu) { return line_width(gpu, gpu_graph_width) <= b_width - 2; });
+				};
+				gpu_watts_fit = true;
+				for (gpu_graph_width = 5; gpu_graph_width > 0 and not fits();) --gpu_graph_width;
+				gpu_watts_fit = fits();
 
 				for (size_t i = 0; i < gpus.size(); i++) {
 					if (not gpu_always and v_contains(Gpu::shown_panels, i))
@@ -749,18 +792,11 @@ namespace Cpu {
 					auto& gpu = gpus[i];
 
 					//? GPU graphs/meters
-					auto width_left = b_width - 10 - (gpus.size() > 9 ? 2 : gpus.size() > 1 ? 1 : 0);
-					if (gpu.supported_functions.temp_info and show_temps) {
+					const int width_left = b_width - 2 - line_width(gpu, gpu_graph_width);
+					if (gpu_graph_width > 0 and gpu.supported_functions.temp_info and show_temps)
 						gpu_temp_graphs[i] = Draw::Graph{ gpu_graph_width, 1, "temp", gpu.temp, graph_symbol, false, false, gpu.temp_max, -23 };
-						width_left -= 11;
-					}
-					if (gpu.supported_functions.mem_used and gpu.supported_functions.mem_total and b_columns > 1) {
+					if (gpu_graph_width > 0 and gpu.supported_functions.mem_used and gpu.supported_functions.mem_total)
 						gpu_mem_graphs[i] = Draw::Graph{ gpu_graph_width, 1, "used", safeVal(gpu.gpu_percent, "gpu-vram-totals"s), graph_symbol };
-						width_left -= 5;
-					}
-					width_left -= (gpu.supported_functions.mem_used ? 5 : 0);
-					width_left -= (gpu.supported_functions.mem_total ? 6 : 0);
-					width_left -= (gpu.supported_functions.pwr_usage ? 6 : 0);
 					if (gpu.supported_functions.gpu_utilization) {
 						gpu_meters[i] = Draw::Meter{width_left, "cpu" };
 					}
@@ -777,9 +813,13 @@ namespace Cpu {
 
 			if (mid_line) {
 				out += Mv::to(y + graph_up_height + 1, x) + Fx::ub + Theme::c("cpu_box") + Symbols::div_left + Theme::c("div_line")
-					+ Symbols::h_line * (width - b_width - 2) + Symbols::div_right
-					+ Mv::to(y + graph_up_height + 1, x + ((width - b_width) / 2) - ((graph_up_field.size() + graph_lo_field.size()) / 2) - 4)
-					+ Theme::c("main_fg") + graph_up_field + Mv::r(1) + "▲▼" + Mv::r(1) + graph_lo_field;
+					+ Symbols::h_line * (width - b_width - 2) + Symbols::div_right;
+				//? Only draw the field names if they fit between the borders
+				const int fields_width = graph_up_field.size() + graph_lo_field.size();
+				const int fields_x = max(1, (width - b_width) / 2 - fields_width / 2 - 4);
+				if (fields_x + fields_width + 4 <= width - b_width - 1)
+					out += Mv::to(y + graph_up_height + 1, x + fields_x)
+						+ Theme::c("main_fg") + graph_up_field + Mv::r(1) + "▲▼" + Mv::r(1) + graph_lo_field;
 			}
 
 			if (b_column_size > 0 or extra_width > 0) {
@@ -1042,8 +1082,8 @@ namespace Cpu {
 					if (b_columns == 1)
 						out += ' ';
 				}
-				if (gpus[i].supported_functions.mem_used and gpus[i].supported_functions.mem_total and b_columns > 1) {
-					out += ' ' + Theme::c("inactive_fg") + graph_bg * 5 + Mv::l(5) + Theme::g("used").at(clamp(safeVal(gpus[i].gpu_percent, "gpu-vram-totals"s).back(), 0ll, 100ll))
+				if (gpus[i].supported_functions.mem_used and gpus[i].supported_functions.mem_total and b_columns > 1 and gpu_graph_width > 0) {
+					out += ' ' + Theme::c("inactive_fg") + graph_bg * gpu_graph_width + Mv::l(gpu_graph_width) + Theme::g("used").at(clamp(safeVal(gpus[i].gpu_percent, "gpu-vram-totals"s).back(), 0ll, 100ll))
 						+ gpu_mem_graphs[i](safeVal(gpus[i].gpu_percent, "gpu-vram-totals"s), data_same or redraw);
 				}
 				if (gpus[i].supported_functions.mem_used) {
@@ -1056,13 +1096,13 @@ namespace Cpu {
 				if (show_temps and gpus[i].supported_functions.temp_info) {
 					const auto [temp, unit] = celsius_to(gpus[i].temp.back(), temp_scale);
 					out += ' ';
-					if (b_columns > 1)
-						out += Theme::c("inactive_fg") + graph_bg * 5 + Mv::l(5) + Theme::g("temp").at(clamp(gpus[i].temp.back() * 100 / gpus[i].temp_max, 0ll, 100ll))
+					if (b_columns > 1 and gpu_graph_width > 0)
+						out += Theme::c("inactive_fg") + graph_bg * gpu_graph_width + Mv::l(gpu_graph_width) + Theme::g("temp").at(clamp(gpus[i].temp.back() * 100 / gpus[i].temp_max, 0ll, 100ll))
 							+ gpu_temp_graphs[i](gpus[i].temp, data_same or redraw);
 					else out += Theme::g("temp").at(clamp(gpus[i].temp.back() * 100 / gpus[i].temp_max, 0ll, 100ll));
 					out += valid.temp_info ? rjust(to_string(temp), 3) + Theme::c("main_fg") + unit : Theme::c("main_fg") + "n/a  ";
 				}
-				if (gpus[i].supported_functions.pwr_usage) {
+				if (gpus[i].supported_functions.pwr_usage and (b_columns == 1 or gpu_watts_fit)) {
 					out += ' ' + Theme::g("cached").at(clamp(safeVal(gpus[i].gpu_percent, "gpu-pwr-totals"s).back(), 0ll, 100ll))
 						+ (valid.pwr_usage
 							? fmt::format("{:>4.{}f}", gpus[i].pwr_usage / 1000.0, gpus[i].pwr_usage < 10'000 ? 2 : gpus[i].pwr_usage < 100'000 ? 1 : 0) + Theme::c("main_fg") + 'W'
@@ -2548,6 +2588,15 @@ namespace Draw {
 		#else
 			height = floor(static_cast<double>(Term::height) * (100 - Cpu::height_p * Cpu::shown - Net::height_p * Net::shown) / 100);
 		#endif
+			// Local UI change (c) 2026 Norbert Jander: in low terminals mem gets the rows net does not need.
+			if (Net::shown) {
+			#ifdef GPU_SUPPORT
+				const int available = Term::height - Cpu::height - Gpu::total_height;
+			#else
+				const int available = Term::height - Cpu::height;
+			#endif
+				height = max(height, min(min_height, available - Net::min_height));
+			}
 			x = (proc_left and Proc::shown) ? Term::width - width + 1: 1;
 			if (mem_below_net and Net::shown)
 		#ifdef GPU_SUPPORT

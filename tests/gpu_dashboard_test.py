@@ -8,6 +8,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -111,6 +112,13 @@ class Terminal:
     def press(self, key):
         os.write(self.master, key.encode())
 
+    def resize(self, rows, columns):
+        self.rows, self.columns = rows, columns
+        self.row, self.column, self.pending = 0, 0, b""
+        self.clear()
+        termios.tcsetwinsize(self.master, (rows, columns))
+        self.app.send_signal(signal.SIGWINCH)  # the pseudo-terminal is not the controlling one
+
     def quit(self, timeout):
         """Press q and return the exit status. Keeps reading, or the terminal would block."""
         self.press("q")
@@ -159,18 +167,85 @@ class DashboardTests(unittest.TestCase):
             app.wait()
             os.close(master)
 
-    def test_standard_terminal_size_starts_with_default_boxes(self):
-        for rows, footer in ((24, False), (25, True)):
-            with self.subTest(rows=rows), self.start(rows, 80) as terminal:
-                last = "1 cpu" if footer else "╯"
-                shown = terminal.wait(lambda text: "Pid" in text and last in text.split("\n")[-1])
-                for box in ("¹cpu", "²mem", "³net", "⁴proc"):
-                    self.assertIn(box, shown)
+    def assert_frames(self, text, boxes):
+        """Every frame is closed, none is overwritten or cut off, and the last line has the key hints."""
+        lines = text.split("\n")
+        for box in boxes:
+            self.assertIn(box, text)
+        cell = lambda row, column: lines[row][column] if row < len(lines) and column < len(lines[row]) else ""
+        corners = [(row, column) for row, line in enumerate(lines) for column, char in enumerate(line) if char == "╭"]
+        for corner in "╮╰╯":
+            self.assertEqual(text.count(corner), len(corners), text)
+        for row, left in corners:
+            right = lines[row].index("╮", left)
+            bottom = row + 1
+            while cell(bottom, left) in ("│", "├", "┤"):
+                bottom += 1
+            self.assertEqual((cell(bottom, left), cell(bottom, right)), ("╰", "╯"), text)
+            for line in range(row + 1, bottom):
+                self.assertIn(cell(line, right), ("│", "├", "┤"), text)
+        self.assert_hints(text)
+
+    def assert_hints(self, text):
+        last = text.split("\n")[-1]
+        self.assertRegex(last, r"\? help q quit$|q Quit$")
+        self.assertNotRegex(last, "[│╰╯]")
+
+    DEFAULT = ("¹cpu", "²mem", "³net", "⁴proc")
+
+    def wait_hints(self, terminal, *shown):
+        return terminal.wait(lambda text: all(word in text for word in shown)
+                             and re.search("q [qQ]uit$", text.split("\n")[-1]))
+
+    def test_standard_terminal_size_shows_all_boxes_and_key_hints(self):
+        for rows, columns in ((24, 80), (25, 80), (34, 112)):
+            with self.subTest(rows=rows, columns=columns), self.start(rows, columns) as terminal:
+                self.assert_frames(self.wait_hints(terminal, "Pid", "Total:", "▼"), self.DEFAULT)
                 terminal.press("h")
                 terminal.wait("Description:")
                 terminal.press("\x1b")
                 terminal.wait(lambda text: "Description:" not in text and "Pid" in text)
                 self.assertEqual(terminal.quit(5), 0)
+
+    def test_key_hints_follow_a_resize(self):
+        with self.start(24, 80) as terminal:
+            self.wait_hints(terminal, "Pid")
+            for rows, columns in ((34, 112), (25, 80), (24, 80), (23, 80), (24, 80)):
+                with self.subTest(rows=rows, columns=columns):
+                    terminal.resize(rows, columns)
+                    if rows < 24:
+                        terminal.wait("Terminal size too small")
+                    else:
+                        self.assert_frames(self.wait_hints(terminal, "Pid", "Total:", "▼"), self.DEFAULT)
+
+    def test_gpu_boxes_and_key_hints_at_the_minimum_size(self):
+        # The minimum height depends on the GPU, so look for it from below.
+        for boxes, shown in (("cpu mem net proc gpu0", (*self.DEFAULT, "⁵gpu0")),
+                             ("cpu mem net proc gpu0 gpu1", (*self.DEFAULT, "⁵gpu0", "⁶gpu1")),
+                             ("mem net gpu0", ("²mem", "³net", "⁵gpu0")),
+                             ("cpu mem gpu0", ("¹cpu", "²mem", "⁵gpu0"))):
+            with self.subTest(boxes), self.start(20, 80, f'shown_boxes = "{boxes}"\n') as terminal:
+                sizes = r"Height = (\d+)[\s\S]*Height = (\d+)"
+                needed = int(re.search(sizes, terminal.wait(lambda text: re.search(sizes, text)))[2])
+                for rows in (needed, needed + 1, needed + 2):
+                    terminal.resize(rows, 80)
+                    self.assert_frames(self.wait_hints(terminal, "51%", "Total:"), shown)
+
+    def test_narrow_terminal_keeps_help_and_quit(self):
+        for columns, boxes in ((60, "cpu"), (64, "cpu"), (70, "cpu mem"), (36, "mem net")):
+            with self.subTest(columns), self.start(24, columns, f'shown_boxes = "{boxes}"\n') as terminal:
+                self.assert_frames(self.wait_hints(terminal, "g/G detail", "╰"), ())
+
+    def test_gpu_detail_view_and_its_key_hints_fit(self):
+        for rows, columns in ((24, 80), (25, 80), (34, 112)):
+            with self.subTest(rows=rows, columns=columns), self.start(rows, columns) as terminal:
+                last = self.wait_hints(terminal, "Pid").split("\n")[-1]
+                # A click on the hint has to open the view: the mouse area matches the visible text.
+                column = last.index("g/G detail") + 10
+                terminal.press(f"\x1b[<0;{column};{rows}M\x1b[<0;{column};{rows}m")
+                self.assert_hints(self.wait_hints(terminal, "GPU activity"))
+                terminal.press("\x1b")
+                self.assert_frames(self.wait_hints(terminal, "Pid", "Total:", "▼"), self.DEFAULT)
 
     def test_lost_gpu_does_not_keep_its_last_readings(self):
         with self.start(config='shown_boxes = "cpu gpu1"\nshow_gpu_info = "On"\n') as terminal:
