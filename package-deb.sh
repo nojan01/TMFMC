@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-version=1.0.17-1
+version=1.0.17-3
 binary=${1:-bin/btop}
 if [[ $# == 0 && ! -x "$binary" && -x build/btop ]]; then
     binary=build/btop
@@ -36,10 +36,14 @@ install -Dm644 packaging/freemono/copyright "$doc/FreeMono-copyright"
 install -Dm644 packaging/freemono/source.txt "$doc/FreeMono-source.txt"
 install -Dm644 packaging/tmfmc.desktop "$stage/usr/share/applications/tmfmc.desktop"
 install -Dm644 packaging/tmfmc.png "$stage/usr/share/icons/hicolor/48x48/apps/tmfmc.png"
+install -Dm644 "metadata/catalog.xml" "$stage/usr/share/swcatalog/xml/tmfmc.xml"
+install -Dm644 "metadata/metainfo.xml" "$stage/usr/share/metainfo/tmfmc.metainfo.xml"
+cat NOTICE LICENSE > "$doc/copyright"
 cat > "$stage/DEBIAN/control" <<CONTROL
 Package: tmfmc
 Version: $version
 Section: utils
+License: Apache-2.0
 Priority: optional
 Architecture: amd64
 Maintainer: Norbert Jander <36399468+nojan01@users.noreply.github.com>

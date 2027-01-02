@@ -1,0 +1,12 @@
+<components version="0.16" origin="tmfmc">
+  <component type="desktop-application">
+    <id>tmfmc.desktop</id>
+    <pkgname>tmfmc</pkgname>
+    <icon type="stock">tmfmc</icon>
+    <metadata_license>CC0-1.0</metadata_license>
+    <project_license>Apache-2.0</project_license>
+    <name>TMFMC</name>
+    <summary>Monitor CPU and GPU activity</summary>
+    <launchable type="desktop-id">tmfmc.desktop</launchable>
+  </component>
+</components>

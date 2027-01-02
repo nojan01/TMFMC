@@ -8,7 +8,7 @@ Terminal monitor for many-core and multi-GPU servers. Based on
 - Press `5` or click `5 gpu` to toggle the GPU view. GPU detection depends on the driver and available metrics.
 - Click a GPU label/panel title or press `g` / `G` for GPUTaskman GPU details.
   In Vim mode, use Home/End instead of `g` / `G` to navigate the process list.
-  The read-only Linux collector uses the relevant upstream 0.8.0 telemetry
+  The read-only Linux collector uses the relevant upstream 0.9.0 telemetry
   modules, not Qt or the full GPUTaskman application. Use Tab/Shift+Tab to
   select a GPU (or click its PCI address), `c` for charts, `i` for device/provenance, `p` for GPU processes,
   left/right for pages, and Esc to return.

@@ -241,7 +241,7 @@ std::string draw(bool redraw) {
 			line(8 + i, 2, lines[page * per_page + i], "inactive_fg");
 		if (pages > 1) line(height - 2, 2, fmt::format("Status {}/{} | Left/Right Page", page + 1, pages), "hi_fg");
 	};
-	line(1, 2, "GPU detail / GPUTaskman 0.8.0", "title");
+	line(1, 2, "GPU detail / GPUTaskman 0.9.0", "title");
 	hints(2, "Tab GPU | c Charts | i Device | p Processes | <- -> Page | r Retry | Esc Back");
 	if (not error.empty()) {
 		line(4, 2, error, "title");
