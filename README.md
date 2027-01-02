@@ -38,10 +38,9 @@ Terminal monitor for many-core and multi-GPU servers. Based on
 - Open **License** from the main menu for attribution and licensing information,
   including Scott Hanselman's MIT-licensed gputaskman telemetry.
 
-Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.17-1_amd64.deb` and launch with `tmfmc`.
+Install the AMD64 Debian package using `sudo apt install ./tmfmc_1.0.16-1_amd64.deb` and launch with `tmfmc`.
 Configuration is stored in `${XDG_CONFIG_HOME:-~/.config}/tmfmc/tmfmc.conf`.
 CPU, GPU, memory and network graphs use Braille by default. The xterm desktop launcher uses the bundled FreeMono font at 13 points in UTF-8 mode and requests an initial size of 112 columns × 34 rows. For other terminal emulators, select a monospace font with Braille coverage.
-On startup TMFMC requests enough space for the configured panels and one row of key hints (80×25 by default). If the terminal ignores this request on a local Linux desktop with DISPLAY set, TMFMC tries a separate xterm window. SSH, tmux, screen and text consoles retain the manual resize prompt if more space is needed.
 The GPU Taskmanager color scheme is used for new configurations.
 
 Build on Linux with GCC 14, make and pkg-config.
