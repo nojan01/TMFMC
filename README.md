@@ -72,7 +72,8 @@ Readings that fail or that the driver reports as a placeholder are shown as
 impossible value. With several GPUs the PCIe rates are measured in turns,
 because NVML needs about 20 ms per direction; the device page names the age of
 the shown rate. The chart footer names the actual sample rate if GPUs answer
-slowly. If a driver call hangs, `q` still ends TMFMC.
+slowly. After a GPU was lost, TMFMC renews its NVML session every 30 to 300
+seconds so the GPU can return after a reset. If a driver call hangs, `q` still ends TMFMC.
 With MIG, process memory is the sum over the GPU instances of a device;
 the instances are not listed separately.
 

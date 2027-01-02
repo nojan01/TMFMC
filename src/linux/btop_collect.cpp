@@ -207,6 +207,8 @@ namespace Gpu {
 		//? Function pointers
 		const char* (*nvmlErrorString)(nvmlReturn_t);
 		nvmlReturn_t (*nvmlInit)();
+		nvmlReturn_t (*init_v2)() = nullptr;
+		nvmlReturn_t (*by_pci)(const char*, nvmlDevice_t*) = nullptr;
 		nvmlReturn_t (*nvmlShutdown)();
 		nvmlReturn_t (*nvmlDeviceGetCount)(unsigned int*);
 		nvmlReturn_t (*nvmlDeviceGetHandleByIndex)(unsigned int, nvmlDevice_t*);
@@ -1459,6 +1461,10 @@ namespace Gpu {
 			LOAD_SYM(nvmlDeviceGetDecoderUtilization);
 
             #undef LOAD_SYM
+			//? The original nvmlInit fails for all GPUs as soon as one of them is in a bad state
+			init_v2 = reinterpret_cast<decltype(init_v2)>(dlsym(nvml_dl_handle, "nvmlInit_v2"));
+			if (init_v2) nvmlInit = init_v2;
+			by_pci = reinterpret_cast<decltype(by_pci)>(dlsym(nvml_dl_handle, "nvmlDeviceGetHandleByPciBusId_v2"));
 			nvmlDeviceGetMemoryInfo_v2 = reinterpret_cast<decltype(nvmlDeviceGetMemoryInfo_v2)>(
 				dlsym(nvml_dl_handle, "nvmlDeviceGetMemoryInfo_v2"));
 
@@ -1503,18 +1509,14 @@ namespace Gpu {
 
 		//* Renew the NVML session, a lost GPU can otherwise stay unavailable after it was reset
 		static void restart(const gpu_info* gpus_slice) {
-			const auto by_pci = reinterpret_cast<nvmlReturn_t (*)(const char*, nvmlDevice_t*)>(
-				dlsym(nvml_dl_handle, "nvmlDeviceGetHandleByPciBusId_v2"));
 			//? Indices can change, without PCI addresses readings could end up at another GPU
 			for (unsigned int i = 0; i < device_count; ++i)
-				if (not by_pci or gpus_slice[i].pci_bus_id.empty()) return;
+				if (not init_v2 or not by_pci or (devices[i] != nullptr and gpus_slice[i].pci_bus_id.empty())) return;
 			Logger::info("NVML: GPU unavailable, restarting the NVML session");
 			nvmlShutdown();
 			const nvmlReturn_t result = nvmlInit();
 			if (result != NVML_SUCCESS) Logger::warning("NVML: Failed to restart: {}", nvmlErrorString(result));
-			for (unsigned int i = 0; i < device_count; ++i)
-				if (result != NVML_SUCCESS or by_pci(gpus_slice[i].pci_bus_id.c_str(), &devices[i]) != NVML_SUCCESS)
-					devices[i] = nullptr;
+			std::ranges::fill(devices, nullptr);
 		}
 
 		template <bool is_init> // collect<1> is called in Nvml::init(), and populates gpus.supported_functions
@@ -1530,6 +1532,11 @@ namespace Gpu {
 				}
 				else if (not gpu_lost) restart_interval = 30;
 				gpu_lost = false;
+				//? Handles are missing after a restart, and as long as their GPU is unavailable
+				for (unsigned int i = 0; i < device_count; ++i)
+					if (devices[i] == nullptr and by_pci and not gpus_slice[i].pci_bus_id.empty()
+						and by_pci(gpus_slice[i].pci_bus_id.c_str(), &devices[i]) != NVML_SUCCESS)
+						devices[i] = nullptr;
 			}
 			join_thread pcie_tx_thread;
 			join_thread pcie_rx_thread;
@@ -1540,6 +1547,7 @@ namespace Gpu {
     				result = nvmlDeviceGetHandleByIndex(i, devices.data() + i);
         			if (result != NVML_SUCCESS) {
     					Logger::warning("NVML: Failed to get device handle: {}", nvmlErrorString(result));
+						devices[i] = nullptr;
 						gpus[i].supported_functions = {false, false, false, false, false, false, false, false, false, false, false, false};
 						gpus[i].valid = gpus[i].supported_functions;
 						gpus[i].pcie_tx = gpus[i].pcie_rx = -1;
@@ -1730,11 +1738,12 @@ namespace Gpu {
 				}
 
 				if constexpr (not is_init) {
+					//? Memory is also available with MIG, in contrast to the utilization
 					const auto& gpu = gpus_slice[i];
-					if (devices[i] == nullptr and gpu.supported_functions.gpu_utilization) gpu_lost = true;
-					else if (gpu.supported_functions.gpu_utilization and not gpu.valid.gpu_utilization) {
-						nvmlUtilization_t utilization;
-						result = nvmlDeviceGetUtilizationRates(devices[i], &utilization);
+					if (devices[i] == nullptr and gpu.supported_functions.mem_total) gpu_lost = true;
+					else if (gpu.supported_functions.mem_total and not gpu.valid.mem_total) {
+						nvmlMemory_t memory;
+						result = nvmlDeviceGetMemoryInfo(devices[i], &memory);
 						//? Uninitialized, driver not loaded, GPU is lost, GPU requires reset
 						if (is_in(static_cast<int>(result), 1, 9, 15, 16)) gpu_lost = true;
 					}
